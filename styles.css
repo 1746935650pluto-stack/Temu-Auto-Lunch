@@ -1175,5 +1175,40 @@ body:has(#collectionAutomation.active) .collection-context-bar { display:none; }
 .geekbi-query-fields .geekbi-multi-card.is-selected { background:#eaf2ff;border-color:#7faaff;color:#155fee; }
 .geekbi-query-fields .geekbi-multi-card input { width:15px;height:15px;padding:0;margin:0;flex:0 0 15px;accent-color:var(--blue); }
 .geekbi-query-fields .geekbi-multi-card[hidden] { display:none; }
+/* Match the Geekbi product-query form: four columns, inline labels and gray controls. */
+#collectionAutomation.page { max-width:none;margin:0;width:100%;box-sizing:border-box; }
+.geekbi-query-fields { grid-template-columns:repeat(4,minmax(0,1fr));gap:20px 16px;padding:16px 0;align-items:start; }
+.geekbi-query-field { display:flex;align-items:flex-start;gap:12px;min-width:0;font-size:13px; }
+.geekbi-field-caption { flex:0 0 64px;text-align:right;color:#586174;font-weight:400;padding-top:9px;line-height:20px; }
+.geekbi-query-field>input,.geekbi-query-field>select,.geekbi-query-field>.geekbi-query-range,.geekbi-select-multiple { flex:1;min-width:0; }
+.geekbi-query-fields input,.geekbi-query-fields select,.geekbi-select-trigger { background:#f2f3f5;border:1px solid transparent;border-radius:6px;min-height:38px;color:#222630;font-weight:400; }
+.geekbi-query-fields input:focus,.geekbi-query-fields select:focus { outline:1px solid #2b5df4; }
+.geekbi-query-fields input::placeholder { color:#9299a5; }
+.geekbi-keyword-group { grid-column:span 2; }
+.geekbi-keyword-controls { display:flex;flex:1;min-width:0; }
+.geekbi-keyword-controls input { border-radius:0;width:42%; }
+.geekbi-keyword-controls input:first-child { border-radius:6px 0 0 6px; }
+.geekbi-keyword-controls select { border-radius:0 6px 6px 0;width:106px;flex:0 0 106px;border-left-color:#e2e3e7; }
+.geekbi-query-range { display:flex;gap:0; }
+.geekbi-query-range input { width:50%;min-width:0; }
+.geekbi-query-range input:first-child { border-radius:6px 0 0 6px; }
+.geekbi-query-range input:last-child { border-radius:0 6px 6px 0; }
+.geekbi-query-fields .geekbi-multi { border:0;border-radius:0;padding:0;background:transparent; }
+.geekbi-select-multiple { position:relative; }
+.geekbi-select-trigger { display:flex;align-items:center;list-style:none;cursor:pointer;padding:5px 30px 5px 6px;box-sizing:border-box; }
+.geekbi-select-trigger::-webkit-details-marker { display:none; }
+.geekbi-select-trigger:after { content:'⌄';position:absolute;right:12px;top:9px;font-size:16px;color:#5c6472; }
+.geekbi-selected-tags { display:flex;gap:4px;flex-wrap:wrap;max-height:180px;overflow:auto; }
+.geekbi-selected-tag { display:inline-flex;align-items:center;gap:5px;background:white;border:1px solid #dfe1e6;border-radius:5px;padding:2px 6px;line-height:20px;font-weight:400; }
+.geekbi-selected-tag button { border:0;background:none;padding:0;min-height:0;color:#3c4350;font-size:17px;cursor:pointer; }
+.geekbi-select-placeholder { padding:2px 5px;color:#9299a5;line-height:22px; }
+.geekbi-select-menu { position:absolute;top:100%;left:0;min-width:100%;width:min(520px,65vw);background:white;border:1px solid #e5e6eb;border-radius:6px;padding:8px;box-shadow:0 5px 20px #182a4d20;z-index:20;box-sizing:border-box; }
+.geekbi-multi[data-field="productTag"] .geekbi-select-menu { width:100%;min-width:180px; }
+.geekbi-select-menu .geekbi-multi-tools { margin:0 0 6px; }
+.geekbi-select-menu .geekbi-multi-cards { grid-template-columns:repeat(2,minmax(0,1fr));max-height:270px; }
+.geekbi-multi[data-field="productTag"] .geekbi-multi-cards { grid-template-columns:1fr; }
+.geekbi-query-fields .geekbi-multi-card { padding:6px;border-color:transparent;min-height:32px; }
+@media(max-width:1100px){.geekbi-query-fields { grid-template-columns:repeat(2,minmax(0,1fr)); }}
+@media(max-width:650px){.geekbi-query-fields { grid-template-columns:1fr; }.geekbi-keyword-group { grid-column:auto; }.geekbi-field-caption { flex-basis:58px; }.geekbi-keyword-controls { flex-wrap:wrap; }.geekbi-keyword-controls input { width:50%; }.geekbi-keyword-controls select { width:100%;flex-basis:100%; }.geekbi-select-menu { width:min(450px,75vw); }}
 @media(max-width:1000px){.geekbi-query-fields { grid-template-columns:repeat(2,minmax(0,1fr)); }}
 @media(max-width:600px){.geekbi-query-fields { grid-template-columns:minmax(0,1fr); }.geekbi-query-wide { grid-column:auto; }}

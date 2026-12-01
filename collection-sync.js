@@ -121,10 +121,10 @@
       if($('geekbiDefaultExclusions'))$('geekbiDefaultExclusions').disabled=running||!queryInputs.has('exclude');
       $('geekbiSaveLocal').disabled=running||!queryFields.length;
       $('geekbiUpdateLocal').disabled=running||!queryFields.length||!$('geekbiLocalTemplate').value;
-      $('geekbiLocalTemplate').disabled=$('geekbiTemplateName').disabled=running;
+      $('geekbiLocalTemplate').disabled=$('geekbiTemplateName').disabled=running||opening;
       for(const elements of queryInputs.values())for(const input of elements)input.disabled=running;
       for(const input of queryExtras)input.disabled=running;
-      for(const picker of multiPickers)picker.clear.disabled=running||!picker.inputs.some(input=>input.checked);
+      for(const picker of multiPickers){picker.clear.disabled=running||!picker.inputs.some(input=>input.checked);if(running)picker.details.open=false;picker.summary.setAttribute('aria-disabled',String(running));}
     }
     $('geekbiSelection').textContent = listing ? `第 ${listing.page} 页 · 已选 ${selected.size} / ${listing.items.length} 件` : '等待读取商品';
     $('geekbiQuantityHint').textContent = '按新增成功件数计，已采集商品自动跳过；不足时在后台继续翻页。';
@@ -245,20 +245,27 @@
     }));
   }
   function showQuery(fields){
-    queryFields=fields;queryInputs=new Map();queryExtras=[];multiPickers=[];const wrap=$('geekbiQueryFields');wrap.replaceChildren();
+    queryFields=fields;queryInputs=new Map();queryExtras=[];multiPickers=[];const wrappers=new Map(),wrap=$('geekbiQueryFields');wrap.replaceChildren();
     for(const field of fields){
-      const label=document.createElement(field.multiple?'div':'label');label.textContent=field.label;label.className=field.id==='catIds'?'geekbi-query-categories':field.id==='exclude'?'geekbi-query-wide':'';
+      const label=document.createElement('div'),caption=document.createElement('span');caption.textContent=field.id==='keyword'?'关键词':field.id==='price'?'价格':field.label;caption.className='geekbi-field-caption';label.append(caption);label.className='geekbi-query-field';label.dataset.field=field.id;
       const elements=[];
       if(field.type==='choice'&&field.multiple){
         label.classList.add('geekbi-multi');label.setAttribute('role','group');label.setAttribute('aria-label',field.label);
-        const tools=document.createElement('div'),search=document.createElement('input'),count=document.createElement('span'),clear=document.createElement('button'),cards=document.createElement('div');
+        const details=document.createElement('details'),summary=document.createElement('summary'),chips=document.createElement('span'),menu=document.createElement('div'),tools=document.createElement('div'),search=document.createElement('input'),count=document.createElement('span'),clear=document.createElement('button'),cards=document.createElement('div');
+        details.className='geekbi-select-multiple';summary.className='geekbi-select-trigger';chips.className='geekbi-selected-tags';menu.className='geekbi-select-menu';summary.append(chips);details.append(summary,menu);menu.append(tools,cards);label.append(details);
+        summary.addEventListener('click',event=>{if(busy())event.preventDefault();});
         tools.className='geekbi-multi-tools';cards.className='geekbi-multi-cards';
         search.type='search';search.placeholder='搜索'+field.label;search.setAttribute('aria-label','搜索'+field.label);clear.type='button';clear.textContent='清空已选';clear.className='button ghost';
-        const update=()=>{count.textContent=`已选 ${elements.filter(input=>input.checked).length} 项`;for(const input of elements)input.parentNode.classList.toggle('is-selected',input.checked);};
+        const update=()=>{
+          const checked=elements.filter(input=>input.checked);count.textContent=`已选 ${checked.length} 项`;chips.replaceChildren();
+          if(!checked.length){const placeholder=document.createElement('span');placeholder.className='geekbi-select-placeholder';placeholder.textContent=field.id==='productTag'?'广告 / 定制 / 预售':'请选择品类';chips.append(placeholder);}
+          for(const input of checked){const tag=document.createElement('span'),remove=document.createElement('button');tag.className='geekbi-selected-tag';tag.textContent=input.value;remove.type='button';remove.textContent='×';remove.setAttribute('aria-label','取消选择 '+input.value);remove.addEventListener('click',event=>{event.preventDefault();if(busy())return;input.checked=false;update();invalidateQuery();});tag.append(remove);chips.append(tag);}
+          for(const input of elements)input.parentNode.classList.toggle('is-selected',input.checked);
+        };
         for(const name of field.options){const card=document.createElement('label'),input=document.createElement('input'),title=document.createElement('span');input.type='checkbox';input.value=name;input.checked=field.value.includes(name);title.textContent=name;card.className='geekbi-multi-card';card.append(input,title);cards.append(card);elements.push(input);input.addEventListener('change',update);}
         search.addEventListener('input',()=>{const term=search.value.trim().toLocaleLowerCase();for(const input of elements)input.parentNode.hidden=!!term&&!input.value.toLocaleLowerCase().includes(term);});
         clear.addEventListener('click',()=>{if(busy())return;for(const input of elements)input.checked=false;update();invalidateQuery();});
-        queryExtras.push(search,clear);multiPickers.push({clear,inputs:elements});update();tools.append(search,count,clear);label.append(tools,cards);
+        queryExtras.push(clear);if(field.id!=='productTag'){queryExtras.push(search);tools.append(search);}multiPickers.push({clear,inputs:elements,details,summary});update();tools.append(count,clear);
       }else if(field.type==='choice'){
         const input=document.createElement('select');const option=document.createElement('option');option.value='';option.textContent='不限';input.append(option);
         for(const name of field.options){const option=document.createElement('option');option.value=name;option.textContent=name;input.append(option);}
@@ -266,10 +273,16 @@
       }else if(field.type==='range'||field.type==='date'){
         const pair=document.createElement('span');pair.className='geekbi-query-range';
         for(let i=0;i<2;i++){const input=document.createElement('input');input.type=field.type==='date'?'date':'number';input.min='0';input.step=field.id==='goodsScore'||field.id==='price'?'any':'1';input.placeholder=i?'最高':'最低';input.value=field.value[i];input.setAttribute('aria-label',field.label+(i?'上限':'下限'));elements.push(input);pair.append(input);}label.append(pair);
-      }else{const input=document.createElement(field.id==='exclude'?'textarea':'input');input.value=field.value;input.rows=2;elements.push(input);label.append(input);}
+      }else{const input=document.createElement('input');input.type='text';input.value=field.value;input.placeholder=field.id==='keyword'?'请输入关键词或商品ID':'排除关键词';elements.push(input);label.append(input);}
+      if(elements.length===1&&!field.multiple)elements[0].setAttribute('aria-label',field.label);
       for(const input of elements)input.addEventListener('change',invalidateQuery);
-      queryInputs.set(field.id,elements);wrap.append(label);
+      queryInputs.set(field.id,elements);wrappers.set(field.id,label);wrap.append(label);
     }
+    if(wrappers.has('keyword')&&wrappers.has('exclude')&&wrappers.has('match')){
+      const group=wrappers.get('keyword'),inputs=document.createElement('span');inputs.className='geekbi-keyword-controls';
+      inputs.append(queryInputs.get('keyword')[0],queryInputs.get('exclude')[0],queryInputs.get('match')[0]);group.append(inputs);group.classList.add('geekbi-keyword-group');wrappers.get('exclude').remove();wrappers.get('match').remove();
+    }
+    if(wrappers.has('keyword'))for(const id of ['keyword','catIds','siteId','price','hostingMode','onSaleTime','mallOpenTime','sold','daySold','weekSold','monthSold','goodsScore','reviewNum','productTag','productMode'])if(wrappers.has(id))wrap.append(wrappers.get(id));
     controls();
   }
   function localOptions(selectedName=''){

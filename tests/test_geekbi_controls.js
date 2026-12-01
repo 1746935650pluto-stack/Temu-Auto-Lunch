@@ -36,7 +36,8 @@ function setup(storage=new Map()) {
   function reply(message,result){callbacks.message({source:window,origin:location.origin,data:{source:'temu-geekbi-extension',requestId:message.requestId,...result}});}
   vm.runInNewContext(code,{window,document,localStorage:{getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)},location,crypto:require('node:crypto').webcrypto,console,setTimeout:(fn,ms)=>{timers.set(++serial,{fn,ms});return serial;},clearTimeout:id=>timers.delete(id)});
   const $=id=>document.getElementById(id);
-  return {$,window,requests,storage,callbacks,timers,reply,listing,setSend:fn=>send=fn,setState:value=>state=value};
+  const fieldInputs=id=>$('geekbiQueryFields').children.find(el=>el.dataset.field===id).querySelectorAll('input,select,textarea');
+  return {$,window,requests,storage,fieldInputs,callbacks,timers,reply,listing,setSend:fn=>send=fn,setState:value=>state=value};
 }
 test('controls connect, list sources and require a fresh read before starting', async()=>{
   const h=setup();await h.window.geekbiCollection.open();
@@ -112,7 +113,7 @@ test('current-state read works without a template and starts in current mode',as
 
 test('query application sends edited values and starts only in query mode',async()=>{
   const h=setup();await h.window.geekbiCollection.open();await h.$('geekbiQueryRead').dispatch('click');
-  h.$('geekbiQueryFields').children[0].children[0].children[0].value='8';
+  h.fieldInputs('price')[0].value='8';
   await h.$('geekbiQueryApply').dispatch('click');await h.$('geekbiStart').dispatch('click');await settle();
   assert.equal(h.requests.find(x=>x.action==='queryApply').values.price[0],'8');
   assert.equal(h.requests.find(x=>x.action==='start').options.mode,'query');
@@ -122,11 +123,11 @@ test('query application sends edited values and starts only in query mode',async
 test('local templates survive reopening and a duplicate name requires explicit update',async()=>{
   const h=setup();await h.window.geekbiCollection.open();await h.$('geekbiQueryRead').dispatch('click');h.$('geekbiTemplateName').value='常用条件';
   await h.$('geekbiSaveLocal').dispatch('click');const before=h.storage.get('temu-geekbi-query-templates-v1');
-  h.$('geekbiQueryFields').children[0].children[0].children[0].value='9';
+  h.fieldInputs('price')[0].value='9';
   await h.$('geekbiSaveLocal').dispatch('click');assert.equal(h.storage.get('temu-geekbi-query-templates-v1'),before);
   await h.$('geekbiUpdateLocal').dispatch('click');
   const reopened=setup(h.storage);reopened.$('geekbiLocalTemplate').value='常用条件';await reopened.$('geekbiLocalTemplate').dispatch('change');
-  assert.equal(reopened.$('geekbiQueryFields').children[0].children[0].children[0].value,'9');assert.equal(reopened.$('geekbiStart').disabled,true);
+  assert.equal(reopened.fieldInputs('price')[0].value,'9');assert.equal(reopened.$('geekbiStart').disabled,true);
 });
 
 test('unreadable local templates are preserved instead of silently overwritten',async()=>{
@@ -143,7 +144,7 @@ test('remote template save carries current values and refreshes actual template 
 
 test('default exclusions are populated, editable and explicitly restorable',async()=>{
   const h=setup();await h.window.geekbiCollection.open();await h.$('geekbiQueryRead').dispatch('click');
-  const input=h.$('geekbiQueryFields').children[2].children[0];const original=input.value;
+  const input=h.fieldInputs('exclude')[0];const original=input.value;
   assert.ok(original.startsWith('磁 电动 電動 手表'));assert.ok(original.endsWith('水平仪'));
   input.value='自定义';await input.dispatch('change');await h.$('geekbiQueryApply').dispatch('click');
   assert.equal(h.requests.find(x=>x.action==='queryApply').values.exclude,'自定义');
@@ -154,7 +155,7 @@ test('multi-select cards preserve selection while searching and clear with one a
   const h=setup();await h.window.geekbiCollection.open();
   h.setSend((request,reply)=>reply(request,{ok:true,data:request.action==='queryRead'?{fields:[{id:'catIds',label:'品类',type:'choice',multiple:true,options:['办公用品','宠物用品','家居'],value:['宠物用品']}]}:{...h.listing,state:{status:'idle'}}}));
   await h.$('geekbiQueryRead').dispatch('click');
-  const group=h.$('geekbiQueryFields').children[0],tools=group.children[0],cards=group.children[1];
+  const group=h.$('geekbiQueryFields').children[0],menu=group.children[1].children[1],tools=menu.children[0],cards=menu.children[1];
   assert.equal(tools.children[1].textContent,'已选 1 项');
   tools.children[0].value='办公';await tools.children[0].dispatch('input');assert.equal(cards.children[1].hidden,true);assert.equal(cards.children[1].children[0].checked,true);
   cards.children[0].children[0].checked=true;await cards.children[0].children[0].dispatch('change');
