@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "极鲸云批量采集助手",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "description": "配合 TEMU 自动化采集模块，逐件点击极鲸云一键上架，核对采集结果。",
   "minimum_chrome_version": "120",
   "permissions": [

@@ -53,9 +53,9 @@ async function handle(message, sender) {
   if (message.action === 'hello') return {version: chrome.runtime.getManifest().version};
   if (message.action === 'tabs') return (await chrome.tabs.query({url: ['https://www.geekbi.com/data/*', 'https://geekbi.com/data/*']})).map(({id, title, url}) => ({id, title, url}));
   if (message.action === 'inspect') return send(message.tabId, 'inspect');
-  if (['templates','applyTemplate','queryRead','queryApply','saveTemplate'].includes(message.action)) {
+  if (['templates','applyTemplate'].includes(message.action)) {
     if (lease) throw Error('采集期间不能切换搜索模板');
-    return send(message.tabId,message.action,{templateName:message.templateName,values:message.values});
+    return send(message.tabId,message.action,{templateName:message.templateName});
   }
   if (message.action === 'focus') { const tab = await sourceTab(message.tabId); await chrome.tabs.update(tab.id, {active:true}); await chrome.windows.update(tab.windowId, {focused:true}); return true; }
   if (message.action === 'status') {

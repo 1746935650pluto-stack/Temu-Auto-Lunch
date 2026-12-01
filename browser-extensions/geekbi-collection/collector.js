@@ -21,7 +21,7 @@
   function blockers(allowedModal = '') {
     const captcha = [...document.querySelectorAll('#tCaptchaDyMainWrap, iframe[src*="captcha"], [class*="captcha-mask"]')].find(onScreen);
     if (captcha) throw Error('出现安全验证，请手动完成验证后重新读取');
-    const otherModal = modals().find(el => !['一键上架', ...(Array.isArray(allowedModal)?allowedModal:[allowedModal])].includes(text(el.querySelector('.arco-modal-title'))));
+    const otherModal = modals().find(el => !['一键上架', allowedModal].includes(text(el.querySelector('.arco-modal-title'))));
     if (otherModal) throw Error('网站出现其他弹窗，请手动处理后重新读取');
     if (/\/login(?:\/|$)/.test(location.pathname)) throw Error('登录已失效，请先登录极鲸云');
   }
@@ -45,8 +45,7 @@
     const pager = [...document.querySelectorAll('.arco-pagination')].find(visible);
     const page = Number(text(pager?.querySelector('.arco-pagination-item-active'))) || 1;
     const templateName = text([...document.querySelectorAll('button')].find(el => el.querySelector?.('.arco-icon-bookmark')));
-    const queryState=[...document.querySelectorAll('form.arco-form input')].map(el=>el.value);
-    const fingerprint = JSON.stringify([location.href, page, templateName, items.map(item => item.id),queryState]);
+    const fingerprint = JSON.stringify([location.href, page, templateName, items.map(item => item.id)]);
     return {items, page, fingerprint, url: location.href, title: document.title};
   }
   async function collect(item, beforeClick) {
@@ -125,9 +124,8 @@
     return {...listing,items:listing.items.map(item=>({...item,alreadyCollected:history.get(GeekbiCollectionRunner.productKey(item.id))?.status==='success'}))};
   }
   const templates = globalThis.GeekbiSearchTemplates?.createTools({visible,text,wait,blockers,readListing});
-  const queryTools = globalThis.GeekbiQueryControls?.createTools({visible,text,wait,blockers,readListing});
   let templateBusy = false, templateTask = null, templateAction = '', appliedTemplate = '', preparedMode = '', preparedFingerprint = '';
-  function useTemplates(action, name, values) {
+  function useTemplates(action, name) {
     if (runner.busy() || collectionModal()) throw Error('请先结束当前采集并关闭采集弹窗');
     if (templateTask) {
       if(action==='templates' && templateAction==='templates')return templateTask;
@@ -138,14 +136,7 @@
     templateTask=(async()=>{
       try {
         if (action === 'templates') return await templates.list();
-        if (action === 'queryRead') return await queryTools.read();
         appliedTemplate = ''; preparedMode=''; preparedFingerprint='';
-        if(action==='queryApply'||action==='saveTemplate'){
-          const result=await queryTools.apply(values);
-          if(action==='saveTemplate')return {templates:await templates.save(name)};
-          preparedMode='query';preparedFingerprint=result.fingerprint;
-          return {...await withReceipts(result),mode:'query',state:runner.snapshot()};
-        }
         const result = await templates.apply(name); appliedTemplate = name; preparedMode='template'; preparedFingerprint=result.fingerprint;
         return {...await withReceipts(result),mode:'template',state:runner.snapshot()};
       } finally { templateBusy = false;templateTask=null;templateAction=''; }
@@ -158,9 +149,6 @@
       switch (message.action) {
         case 'templates': return useTemplates('templates');
         case 'applyTemplate': return useTemplates('applyTemplate',message.templateName);
-        case 'queryRead': return useTemplates('queryRead');
-        case 'queryApply': return useTemplates('queryApply','',message.values);
-        case 'saveTemplate': return useTemplates('saveTemplate',message.templateName,message.values);
         case 'inspect': {
           if(runner.busy() || templateBusy)throw Error('请先等待当前采集或模板操作结束');
           const result=await withReceipts(await adapter.inspect());

@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Inter:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=1.2.224" />
+    <link rel="stylesheet" href="./styles.css?v=1.2.225" />
   </head>
   <body>
     <div class="app-shell">
@@ -33,7 +33,7 @@
         </nav>
         <div class="sidebar-footer">
           <div class="api-state"><i id="apiStateDot"></i><span id="apiStateText">妙手接口待配置</span></div>
-          <span class="app-version" data-resource-version="1.2.224">当前版本 V1.2.224</span>
+          <span class="app-version" data-resource-version="1.2.225">当前版本 V1.2.225</span>
         </div>
       </aside>
       <div class="pane-resizer app-sidebar-resizer" id="appSidebarResizer" role="separator" aria-label="调整侧边栏宽度" aria-orientation="vertical" title="拖动调整侧边栏宽度"></div>
@@ -312,8 +312,7 @@
             <div class="geekbi-card">
               <div class="geekbi-connection"><strong id="geekbiConnection" role="status">等待 Chrome 采集扩展</strong><a class="button ghost" href="https://www.geekbi.com/data/goods/hot-sale" target="_blank" rel="noopener noreferrer">打开极鲸云 ↗</a><a class="button subtle" href="https://www.geekbi.com/#temu-collection-console" target="_blank" rel="noopener noreferrer">在 Chrome 打开采集控制台 ↗</a><button class="button ghost" id="geekbiRefreshTabs" type="button">刷新连接 / 标签页</button></div>
               <details id="geekbiInstall" open><summary>首次使用：安装 Chrome 配套扩展</summary><p>在已登录极鲸云和妙手的 Chrome 中，打开 chrome://extensions，开启开发者模式，加载“极鲸云批量采集助手”文件夹，再刷新极鲸云和控制台。文件夹：<code>D:\Codex\TEMU自动化\browser-extensions\geekbi-collection</code>。</p><p>桌面客户端请点击“在 Chrome 打开采集控制台”，或点击 Chrome 工具栏中的扩展图标打开控制台。</p></details>
-              <div class="geekbi-controls"><label class="geekbi-source">极鲸云标签页<select id="geekbiSource" disabled><option value="">请先连接扩展</option></select></label><label class="geekbi-template">搜索模板<select id="geekbiTemplate" disabled><option value="">请先读取模板</option></select></label><button class="button ghost" id="geekbiRefreshTemplates" type="button" disabled>刷新模板</button><div class="geekbi-read-actions"><button class="button subtle" id="geekbiRead" type="button" disabled>应用模板并读取商品</button><button class="button subtle" id="geekbiReadCurrent" type="button" title="保留网站当前筛选、排序与页码，直接读取当前列表" disabled>读取当前状态</button></div><label>采集数量（件）<input id="geekbiQuantity" type="number" min="1" max="100000" step="1" value="100" inputmode="numeric" /></label><button class="button primary" id="geekbiStart" type="button" disabled>开始批量采集</button><button class="button subtle" id="geekbiStop" type="button" disabled>停止</button></div>
-              <details class="geekbi-query" id="geekbiQuery" open><summary>商品查询与模板</summary><div class="geekbi-query-toolbar"><button class="button ghost" id="geekbiQueryRead" type="button" disabled>读取网站查询条件</button><label>工作台模板<select id="geekbiLocalTemplate"><option value="">选择已保存模板</option></select></label><label>模板名称<input id="geekbiTemplateName" maxlength="40" placeholder="输入常用条件名称" /></label><button class="button subtle" id="geekbiSaveLocal" type="button" disabled>保存到工作台</button><button class="button ghost" id="geekbiUpdateLocal" type="button" disabled>更新选中模板</button><button class="button subtle" id="geekbiSaveRemote" type="button" disabled>保存到极鲸云</button><button class="button ghost" id="geekbiDefaultExclusions" type="button" disabled>恢复默认排除词</button><button class="button primary" id="geekbiQueryApply" type="button" disabled>查询并读取商品</button></div><p class="geekbi-query-note" id="geekbiQueryNote">先读取网站查询条件，获取实际品类、站点和其他选项。工作台模板保存在当前浏览器，刷新后保留。</p><div class="geekbi-query-fields" id="geekbiQueryFields"></div></details>
+              <div class="geekbi-controls"><label class="geekbi-source">极鲸云标签页<select id="geekbiSource" disabled><option value="">请先连接扩展</option></select></label><label class="geekbi-template">搜索模板<select id="geekbiTemplate" disabled><option value="">请先读取模板</option></select></label><button class="button ghost" id="geekbiRefreshTemplates" type="button" disabled>刷新模板</button><div class="geekbi-read-actions"><button class="button subtle" id="geekbiRead" type="button" disabled>按模板采集</button><button class="button subtle" id="geekbiReadCurrent" type="button" title="保留网站当前筛选、排序与页码，直接读取当前列表" disabled>按当前状态采集</button></div><label>采集数量（件）<input id="geekbiQuantity" type="number" min="1" max="100000" step="1" value="100" inputmode="numeric" /></label><button class="button primary" id="geekbiStart" type="button" disabled>开始批量采集</button><button class="button subtle" id="geekbiStop" type="button" disabled>停止</button></div>
               <p id="geekbiQuantityHint">已采集商品自动跳过，不足时在后台继续翻页。</p><p class="geekbi-account-note">采集去向以 Chrome 中的妙手登录账号为准。开始前请核对账号。</p>
             </div>
             <div class="geekbi-card geekbi-list"><div class="geekbi-progress"><strong id="geekbiSummary">成功 0 · 失败 0 · 跳过 0 · 待核对 0</strong><div><button class="button ghost" id="geekbiProgress" type="button">刷新进度</button><button class="button ghost" id="geekbiFocus" type="button">查看源页面</button></div></div><p id="geekbiMessage" role="status" aria-live="polite">选择标签页并读取商品后开始。</p><div class="geekbi-selection"><label><input id="geekbiSelectAll" type="checkbox" disabled /> 全选当前页</label><span id="geekbiSelection">等待读取商品</span></div><div class="geekbi-table-wrap"><table class="geekbi-table"><thead><tr><th scope="col">选择</th><th scope="col">商品</th><th scope="col">采集结果</th></tr></thead><tbody id="geekbiRows"></tbody></table></div></div>
@@ -789,24 +788,24 @@
     </div>
 
     <div class="toast hidden" id="toast"></div>
-    <script src="./proportion-chart.js?v=1.2.224&build=2"></script>
-    <script src="./data-statistics.js?v=1.2.224"></script>
-    <script src="./order-shop-chart.js?v=1.2.224"></script>
-    <script src="./navigation-state.js?v=1.2.224"></script>
-    <script src="./account-context.js?v=1.2.224"></script>
-  <script src="./shipping-bindings.js?v=1.2.224"></script>
-  <script src="./local-view-cache.js?v=1.2.224"></script>
-  <script src="./live-status.js?v=1.2.224"></script>
+    <script src="./proportion-chart.js?v=1.2.225&build=2"></script>
+    <script src="./data-statistics.js?v=1.2.225"></script>
+    <script src="./order-shop-chart.js?v=1.2.225"></script>
+    <script src="./navigation-state.js?v=1.2.225"></script>
+    <script src="./account-context.js?v=1.2.225"></script>
+  <script src="./shipping-bindings.js?v=1.2.225"></script>
+  <script src="./local-view-cache.js?v=1.2.225"></script>
+  <script src="./live-status.js?v=1.2.225"></script>
   <script src="./virtual-list.js?v=1.2.173"></script>
-  <script src="./diagnostics-panel.js?v=1.2.224"></script>
-  <script src="./shared-automation.js?v=1.2.224"></script>
-  <script src="./pricing-workbench.js?v=1.2.224"></script>
-  <script src="./app.js?v=1.2.224"></script>
-    <script src="./collection-sync.js?v=1.2.224"></script>
-    <script src="./automatic-tasks.js?v=1.2.224"></script>
-    <script src="./desktop-ui.js?v=1.2.224"></script>
-    <script src="./size-reference.js?v=1.2.224"></script>
-    <script src="./live-editor.js?v=1.2.224"></script>
+  <script src="./diagnostics-panel.js?v=1.2.225"></script>
+  <script src="./shared-automation.js?v=1.2.225"></script>
+  <script src="./pricing-workbench.js?v=1.2.225"></script>
+  <script src="./app.js?v=1.2.225"></script>
+    <script src="./collection-sync.js?v=1.2.225"></script>
+    <script src="./automatic-tasks.js?v=1.2.225"></script>
+    <script src="./desktop-ui.js?v=1.2.225"></script>
+    <script src="./size-reference.js?v=1.2.225"></script>
+    <script src="./live-editor.js?v=1.2.225"></script>
     <script src="./zhihou.js?v=1.2.173"></script>
   </body>
 </html>

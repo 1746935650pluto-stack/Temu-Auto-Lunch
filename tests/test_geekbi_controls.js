@@ -7,9 +7,9 @@ const {createDocument} = require('./dom_fixture');
 const source = fs.readFileSync(path.join(__dirname,'..','collection-sync.js'),'utf8').split('/* Geekbi batch collection controls.')[1];
 const code = '/* Geekbi batch collection controls.' + source;
 const settle = () => new Promise(resolve => setImmediate(resolve));
-function setup(storage=new Map()) {
+function setup() {
   const document=createDocument();document.readyState='complete';
-  for (const id of ['geekbiDefaultExclusions','geekbiQueryRead','geekbiQueryApply','geekbiSaveRemote','geekbiSaveLocal','geekbiUpdateLocal','geekbiLocalTemplate','geekbiTemplateName','geekbiQueryFields','geekbiCollection','collectionAutomation','geekbiConnection','geekbiInstall','geekbiSource','geekbiRefreshTabs','geekbiTemplate','geekbiRefreshTemplates','geekbiRead','geekbiReadCurrent','geekbiQuantity','geekbiStart','geekbiStop','geekbiSelectAll','geekbiSelection','geekbiQuantityHint','geekbiMessage','geekbiRows','geekbiSummary','geekbiProgress','geekbiFocus']) document.createNode(id);
+  for (const id of ['geekbiCollection','collectionAutomation','geekbiConnection','geekbiInstall','geekbiSource','geekbiRefreshTabs','geekbiTemplate','geekbiRefreshTemplates','geekbiRead','geekbiReadCurrent','geekbiQuantity','geekbiStart','geekbiStop','geekbiSelectAll','geekbiSelection','geekbiQuantityHint','geekbiMessage','geekbiRows','geekbiSummary','geekbiProgress','geekbiFocus']) document.createNode(id);
   document.getElementById('geekbiQuantity').value='100';
   const callbacks={}, requests=[], timers=new Map();let serial=0, state={status:'idle',jobId:'',results:[]}, send;
   const location={origin:'http://127.0.0.1:8787'};
@@ -19,11 +19,8 @@ function setup(storage=new Map()) {
     queueMicrotask(()=>{
       if(send)return send(message,reply);
       let data;
-      if(message.action==='hello')data={version:'1.0.6'};
+      if(message.action==='hello')data={version:'1.0.7'};
       else if(message.action==='tabs')data=[{id:2,title:'极鲸云商品',url:'https://www.geekbi.com/data/goods/hot-sale'}];
-      else if(message.action==='queryRead')data={fields:[{id:'price',label:'价格',type:'range',value:['5','']},{id:'siteId',label:'站点',type:'choice',options:['全部','美国'],value:'全部'},{id:'exclude',label:'排除关键词',type:'text',value:''}]};
-      else if(message.action==='queryApply')data={...listing,state};
-      else if(message.action==='saveTemplate')data={templates:[{name:message.templateName,common:false}]};
       else if(message.action==='templates')data=[{name:'通用',common:true}];
       else if(message.action==='applyTemplate')data={...listing,state,templateName:message.templateName};
       else if(message.action==='inspect')data={...listing,state};
@@ -34,10 +31,9 @@ function setup(storage=new Map()) {
     });
   }};
   function reply(message,result){callbacks.message({source:window,origin:location.origin,data:{source:'temu-geekbi-extension',requestId:message.requestId,...result}});}
-  vm.runInNewContext(code,{window,document,localStorage:{getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)},location,crypto:require('node:crypto').webcrypto,console,setTimeout:(fn,ms)=>{timers.set(++serial,{fn,ms});return serial;},clearTimeout:id=>timers.delete(id)});
+  vm.runInNewContext(code,{window,document,location,crypto:require('node:crypto').webcrypto,console,setTimeout:(fn,ms)=>{timers.set(++serial,{fn,ms});return serial;},clearTimeout:id=>timers.delete(id)});
   const $=id=>document.getElementById(id);
-  const fieldInputs=id=>$('geekbiQueryFields').children.find(el=>el.dataset.field===id).querySelectorAll('input,select,textarea');
-  return {$,window,requests,storage,fieldInputs,callbacks,timers,reply,listing,setSend:fn=>send=fn,setState:value=>state=value};
+  return {$,window,requests,callbacks,timers,reply,listing,setSend:fn=>send=fn,setState:value=>state=value};
 }
 test('controls connect, list sources and require a fresh read before starting', async()=>{
   const h=setup();await h.window.geekbiCollection.open();
@@ -109,56 +105,4 @@ test('current-state read works without a template and starts in current mode',as
   await h.$('geekbiReadCurrent').dispatch('click');await h.$('geekbiStart').dispatch('click');await settle();
   assert.equal(h.requests.filter(row=>row.action==='applyTemplate').length,0);
   const start=h.requests.find(row=>row.action==='start');assert.equal(start.options.mode,'current');assert.equal(start.options.fingerprint,'rows-2');
-});
-
-test('query application sends edited values and starts only in query mode',async()=>{
-  const h=setup();await h.window.geekbiCollection.open();await h.$('geekbiQueryRead').dispatch('click');
-  h.fieldInputs('price')[0].value='8';
-  await h.$('geekbiQueryApply').dispatch('click');await h.$('geekbiStart').dispatch('click');await settle();
-  assert.equal(h.requests.find(x=>x.action==='queryApply').values.price[0],'8');
-  assert.equal(h.requests.find(x=>x.action==='start').options.mode,'query');
-  assert.equal(h.$('geekbiQueryRead').disabled,true);assert.equal(h.$('geekbiSaveRemote').disabled,true);
-});
-
-test('local templates survive reopening and a duplicate name requires explicit update',async()=>{
-  const h=setup();await h.window.geekbiCollection.open();await h.$('geekbiQueryRead').dispatch('click');h.$('geekbiTemplateName').value='常用条件';
-  await h.$('geekbiSaveLocal').dispatch('click');const before=h.storage.get('temu-geekbi-query-templates-v1');
-  h.fieldInputs('price')[0].value='9';
-  await h.$('geekbiSaveLocal').dispatch('click');assert.equal(h.storage.get('temu-geekbi-query-templates-v1'),before);
-  await h.$('geekbiUpdateLocal').dispatch('click');
-  const reopened=setup(h.storage);reopened.$('geekbiLocalTemplate').value='常用条件';await reopened.$('geekbiLocalTemplate').dispatch('change');
-  assert.equal(reopened.fieldInputs('price')[0].value,'9');assert.equal(reopened.$('geekbiStart').disabled,true);
-});
-
-test('unreadable local templates are preserved instead of silently overwritten',async()=>{
-  const storage=new Map([['temu-geekbi-query-templates-v1','broken']]),h=setup(storage);
-  await h.window.geekbiCollection.open();await h.$('geekbiQueryRead').dispatch('click');h.$('geekbiTemplateName').value='新条件';await h.$('geekbiSaveLocal').dispatch('click');
-  assert.equal(storage.get('temu-geekbi-query-templates-v1'),'broken');assert.match(h.$('geekbiMessage').textContent,/保留原数据/);
-});
-
-test('remote template save carries current values and refreshes actual template names',async()=>{
-  const h=setup();await h.window.geekbiCollection.open();await h.$('geekbiQueryRead').dispatch('click');h.$('geekbiTemplateName').value='价格5起';
-  await h.$('geekbiSaveRemote').dispatch('click');const sent=h.requests.find(x=>x.action==='saveTemplate');
-  assert.equal(sent.templateName,'价格5起');assert.equal(sent.values.price[0],'5');assert.equal(h.$('geekbiTemplate').options[1].value,'价格5起');assert.equal(h.$('geekbiStart').disabled,true);
-});
-
-test('default exclusions are populated, editable and explicitly restorable',async()=>{
-  const h=setup();await h.window.geekbiCollection.open();await h.$('geekbiQueryRead').dispatch('click');
-  const input=h.fieldInputs('exclude')[0];const original=input.value;
-  assert.ok(original.startsWith('磁 电动 電動 手表'));assert.ok(original.endsWith('水平仪'));
-  input.value='自定义';await input.dispatch('change');await h.$('geekbiQueryApply').dispatch('click');
-  assert.equal(h.requests.find(x=>x.action==='queryApply').values.exclude,'自定义');
-  await h.$('geekbiDefaultExclusions').dispatch('click');assert.equal(input.value,original);assert.equal(h.$('geekbiStart').disabled,true);
-});
-
-test('multi-select cards preserve selection while searching and clear with one action',async()=>{
-  const h=setup();await h.window.geekbiCollection.open();
-  h.setSend((request,reply)=>reply(request,{ok:true,data:request.action==='queryRead'?{fields:[{id:'catIds',label:'品类',type:'choice',multiple:true,options:['办公用品','宠物用品','家居'],value:['宠物用品']}]}:{...h.listing,state:{status:'idle'}}}));
-  await h.$('geekbiQueryRead').dispatch('click');
-  const group=h.$('geekbiQueryFields').children[0],menu=group.children[1].children[1],tools=menu.children[0],cards=menu.children[1];
-  assert.equal(tools.children[1].textContent,'已选 1 项');
-  tools.children[0].value='办公';await tools.children[0].dispatch('input');assert.equal(cards.children[1].hidden,true);assert.equal(cards.children[1].children[0].checked,true);
-  cards.children[0].children[0].checked=true;await cards.children[0].children[0].dispatch('change');
-  await h.$('geekbiQueryApply').dispatch('click');assert.deepEqual(Array.from(h.requests.find(x=>x.action==='queryApply').values.catIds),['办公用品','宠物用品']);
-  await tools.children[2].dispatch('click');assert.equal(tools.children[1].textContent,'已选 0 项');assert.ok(cards.children.every(card=>!card.children[0].checked));
 });

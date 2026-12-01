@@ -141,6 +141,15 @@ test('background rejects simultaneous starts and source tabs outside Geekbi', as
   assert.equal(replies.filter(row=>row.ok).length,1); assert.equal(h.messages.length,1);
   const b=background(); assert.equal((await b.call('start',{tabId:9,options:{}})).ok,false); assert.equal(b.data.session.lease,null);
 });
+
+test('removed workbench query and template-save commands are rejected without forwarding',async()=>{
+  const h=background();
+  for(const action of ['queryRead','queryApply','saveTemplate']){
+    const reply=await h.call(action,{tabId:2,values:{},templateName:'unused'});
+    assert.equal(reply.ok,false);assert.match(reply.error,/不支持/);
+  }
+  assert.equal(h.messages.length,0);
+});
 test('terminal progress releases only its matching lease', async () => {
   const h=background(); const first=await h.call('start',{tabId:2,options:{}});
   assert.equal((await h.call('progress',{state:{jobId:'wrong',status:'completed'}},h.source)).ok,false);
