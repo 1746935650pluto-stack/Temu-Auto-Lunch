@@ -18,7 +18,7 @@ function harness(options = {}) {
     inspect: async () => listing(),
     guard: async () => { if (stopped) throw Error('筛选已变化'); },
     collect: async (row, beforeClick) => { await beforeClick(); clicks.push(row.id); if (options.collect) return options.collect(row); return {status:'success', message:'采集完成'}; },
-    closeResult: async () => { if (options.changeAfterClose) stopped = true; },
+    closeResult: async () => { if (options.closeError) throw Error('采集窗口未关闭'); if (options.changeAfterClose) stopped = true; },
     nextPage: async () => { if (page + 1 === pages.length) return null; page++; return listing(); },
   };
   const runner = createRunner(adapter);
@@ -121,14 +121,14 @@ test('quantity search can pass 100 already-collected pages without a page-count 
 
 function background() {
   const data = {local:{},session:{}}, messages = [], handlers = {};
-  let sending;
+  let sending; const updates=[], waits=[];
   const storage = area => ({get:async key=>({[key]:structuredClone(data[area][key])}),set:async value=>Object.assign(data[area],structuredClone(value))});
   const chrome = {storage:{local:storage('local'),session:storage('session')}, runtime:{id:'helper',getURL:value=>'chrome-extension://helper/'+value,getManifest:()=>({version:'1.0.0'}),onMessage:{addListener:fn=>handlers.message=fn}},
-    windows:{update:async()=>{}},tabs:{get:async id=>({id,url:id===9?'https://evil.test/':'https://www.geekbi.com/data/goods/hot-sale'}),query:async()=>[],update:async()=>{},create:async()=>{},onRemoved:{addListener:fn=>handlers.removed=fn},sendMessage:async (id,msg)=>{messages.push(msg);if(sending)return sending(id,msg);return {ok:true,data:{status:'running',jobId:msg.options?.jobId}};}}};
-  vm.runInNewContext(fs.readFileSync(path.join(helper,'background.js'),'utf8'),{chrome,URL,crypto:require('node:crypto').webcrypto,console});
+    windows:{update:async()=>{}},tabs:{get:async id=>({id,autoDiscardable:true,url:id===9?'https://evil.test/':'https://www.geekbi.com/data/goods/hot-sale'}),query:async()=>[],update:async(id,value)=>{updates.push({id,...value});},create:async()=>{},onRemoved:{addListener:fn=>handlers.removed=fn},sendMessage:async (id,msg)=>{messages.push(msg);if(sending)return sending(id,msg);return {ok:true,data:{status:'running',jobId:msg.options?.jobId}};}}};
+  vm.runInNewContext(fs.readFileSync(path.join(helper,'background.js'),'utf8'),{chrome,URL,setTimeout:(fn,ms)=>{waits.push(ms);queueMicrotask(fn);},crypto:require('node:crypto').webcrypto,console});
   const host = {id:'helper',tab:{id:1,url:'http://127.0.0.1:8787/?page=collectionAutomation'}}, source = {id:'helper',tab:{id:2,url:'https://www.geekbi.com/data/goods/hot-sale'}};
   const call = (action,extra={},sender=host) => new Promise(resolve=>handlers.message({scope:'geekbi-collection-v1',action,...extra},sender,resolve));
-  return {call,host,source,data,messages,handlers,setSending:fn=>sending=fn};
+  return {call,host,source,data,messages,handlers,updates,waits,setSending:fn=>sending=fn};
 }
 test('background accepts only the local control page and its own popup', async () => {
   const h=background(); assert.equal((await h.call('hello')).ok,true);
@@ -180,11 +180,12 @@ test('a source exhausted before its target releases the worker lease',async()=>{
   await h.call('progress',{state:{jobId:first.data.jobId,status:'exhausted'}},h.source);assert.equal(h.data.session.lease,null);
 });
 
-function domAdapter({completeAfter=2, hiddenCaptcha=true, offscreenCaptcha=false, duplicates=false}={}) {
-  let now=0, ticks=0, clicked=0, saved=0, show=false, adapter, listener, starts=0;
+function domAdapter({completeAfter=2, hiddenCaptcha=true, offscreenCaptcha=false, duplicates=false, closeAfter=0, closeOn=1, neverClose=false, clockFails=false, noClockAck=false}={}) {
+  let now=0, ticks=0, clicked=0, saved=0, show=false, adapter, listener, starts=0, closeClicks=0, closeAt=Infinity, pageTimers=0;
   const element=(value='')=>({textContent:value,getClientRects:()=>[{}],getBoundingClientRect:()=>({width:100,height:100,left:10,right:110,top:10,bottom:110}),getAttribute:()=>null});
   const open=element('打开采集箱'), loading=element('正在读取商品数据，请稍后'), close=element();
   const modal=element('正在采集 采集完成');
+  close.click=()=>{closeClicks++;if(!neverClose && closeClicks>=closeOn && closeAt===Infinity)closeAt=now+closeAfter;if(closeAt<=now)show=false;};
   modal.querySelector=selector=>({'.arco-modal-title':element('一键上架'),'.loading-text':loading,'.open-collect-box-btn':ticks>=completeAfter?open:null,'.arco-modal-close-btn':close}[selector]||null);
   const button=element('一键上架');button.isConnected=true;button.click=()=>{clicked++;show=true;};
   const link={href:'https://www.geekbi.com/data/goods/detail?goodsId=100&siteId=48',textContent:'测试商品'};
@@ -196,10 +197,17 @@ function domAdapter({completeAfter=2, hiddenCaptcha=true, offscreenCaptcha=false
     if(selector==='.goods-card')return duplicates?[card,card]:[card];if(selector==='.arco-pagination')return[pager];
     if(selector==='.arco-modal')return show?[modal]:[];return[captcha];
   }};
-  const chrome={runtime:{id:'helper',onMessage:{addListener:fn=>listener=fn},sendMessage:async message=>({ok:true,data:message.action==='historyGet'?{'100:211':{status:'success'}}:true})}};
+  const chrome={runtime:{id:'helper',onMessage:{addListener:fn=>listener=fn},sendMessage:async message=>{
+    if(message.action==='wait'){if(clockFails)throw Error('clock disconnected');now+=message.ms;ticks++;if(ticks>=completeAfter)loading.textContent='采集完成';if(now>=closeAt)show=false;}
+    return {ok:true,data:message.action==='historyGet'?{'100:211':{status:'success'}}:true};
+  }}};
   const FakeDate={now:()=>now};
-  vm.runInNewContext(fs.readFileSync(path.join(helper,'collector.js'),'utf8'),{chrome,document,innerWidth:1920,innerHeight:1080,location:{href:'https://www.geekbi.com/data/goods/hot-sale',pathname:'/data/goods/hot-sale',hash:''},URL,Date:FakeDate,getComputedStyle:()=>({visibility:'visible'}),setTimeout:fn=>{now+=350;ticks++;if(ticks>=completeAfter)loading.textContent='采集完成';queueMicrotask(fn);},console,GeekbiCollectionRunner:{indexHistory,productKey,createRunner:a=>{adapter=a;return{busy:()=>false,snapshot:()=>({status:'idle',results:[]}),start:()=>{starts++;return{state:{status:'running'},task:Promise.resolve()};}};}}});
-  return {adapter,stats:()=>({clicked,ticks,saved,starts}),beforeClick:async()=>{saved++;},call:(action,extra={})=>new Promise(resolve=>listener({scope:'geekbi-collection-v1',action,...extra},{id:'helper'},resolve))};
+  const pageListeners=[];
+  const window={addEventListener:(_,fn)=>pageListeners.push(fn),postMessage:message=>{if(message.active && !noClockAck)queueMicrotask(()=>pageListeners.forEach(fn=>fn({source:window,origin:'https://www.geekbi.com',data:{...message,source:'temu-geekbi-animation-ready'}})));}};
+  const context={chrome,document,window,crypto:require('node:crypto').webcrypto,innerWidth:1920,innerHeight:1080,location:{origin:'https://www.geekbi.com',href:'https://www.geekbi.com/data/goods/hot-sale',pathname:'/data/goods/hot-sale',hash:''},URL,Date:FakeDate,getComputedStyle:()=>({visibility:'visible'}),setTimeout:()=>{pageTimers++;throw Error('hidden page timer must not be used');},console,GeekbiCollectionRunner:{indexHistory,productKey,createRunner:a=>{adapter=a;return{busy:()=>false,snapshot:()=>({status:'idle',results:[]}),start:()=>{starts++;return{state:{status:'running'},task:Promise.resolve()};}};}}};
+  vm.runInNewContext(fs.readFileSync(path.join(helper,'templates.js'),'utf8'),context);
+  vm.runInNewContext(fs.readFileSync(path.join(helper,'collector.js'),'utf8'),context);
+  return {adapter,stats:()=>({clicked,ticks,saved,starts,closeClicks,pageTimers,now}),hide:()=>{show=false;},replace:()=>{document.querySelectorAll=selector=>selector==='.arco-modal'?[{...modal}]:[];},beforeClick:async()=>{saved++;},call:(action,extra={})=>new Promise(resolve=>listener({scope:'geekbi-collection-v1',action,...extra},{id:'helper'},resolve))};
 }
 test('DOM adapter ignores static completion step and waits for actual receipt/button', async () => {
   const h=domAdapter({completeAfter:4});const listing=await h.adapter.inspect();
@@ -227,4 +235,55 @@ test('current-state inspection has no page clicks and recognizes an old success 
 test('source refuses a start before reading and refuses a mismatched source mode',async()=>{
   const h=domAdapter();assert.equal((await h.call('start',{options:{mode:'current'}})).ok,false);
   const read=await h.call('inspect');assert.equal((await h.call('start',{options:{mode:'template',fingerprint:read.data.fingerprint}})).ok,false);assert.equal(h.stats().starts,0);
+});
+
+test('hidden-page timers can be fully suspended while receipts and close still finish',async()=>{
+  const h=domAdapter({closeAfter:8000});const listing=await h.adapter.inspect();
+  assert.equal((await h.adapter.collect(listing.items[0],h.beforeClick)).status,'success');
+  await h.adapter.closeResult();assert.equal(h.stats().pageTimers,0);assert.equal(h.stats().clicked,1);
+  assert.ok(h.stats().now>=8000);assert.ok(h.stats().closeClicks<=3);
+});
+test('close retries only the same settled window, never the product button',async()=>{
+  const h=domAdapter({closeOn:2});const listing=await h.adapter.inspect();
+  await h.adapter.collect(listing.items[0],h.beforeClick);await h.adapter.closeResult();
+  assert.equal(h.stats().closeClicks,2);assert.equal(h.stats().clicked,1);
+});
+test('an already closed result needs no extra close click',async()=>{
+  const h=domAdapter();const listing=await h.adapter.inspect();await h.adapter.collect(listing.items[0],h.beforeClick);h.hide();
+  await h.adapter.closeResult();assert.equal(h.stats().closeClicks,0);assert.equal(h.stats().clicked,1);
+});
+test('a replacement collection window is never closed as the previous receipt',async()=>{
+  const h=domAdapter();const listing=await h.adapter.inspect();await h.adapter.collect(listing.items[0],h.beforeClick);h.replace();
+  await assert.rejects(h.adapter.closeResult(),/已变化/);assert.equal(h.stats().closeClicks,0);
+});
+test('unclosed window stops with bounded close retries and no extra collection',async()=>{
+  const h=domAdapter({neverClose:true});const listing=await h.adapter.inspect();await h.adapter.collect(listing.items[0],h.beforeClick);
+  await assert.rejects(h.adapter.closeResult(),/已保留采集记录/);assert.equal(h.stats().closeClicks,3);assert.equal(h.stats().clicked,1);
+});
+test('background clock failure after dispatch stays unknown and is never replayed',async()=>{
+  const h=domAdapter({clockFails:true});const listing=await h.adapter.inspect();
+  const result=await h.adapter.collect(listing.items[0],h.beforeClick);assert.equal(result.status,'unknown');assert.equal(h.stats().clicked,1);assert.equal(h.stats().pageTimers,0);
+});
+test('missing hidden-animation component refuses start before any product dispatch',async()=>{
+  const h=domAdapter({noClockAck:true});const read=await h.call('inspect');
+  const result=await h.call('start',{options:{mode:'current',quantity:1,ids:['100:48'],fingerprint:read.data.fingerprint}});
+  assert.equal(result.ok,false);assert.match(result.error,/后台采集组件未连接/);assert.equal(h.stats().starts,0);assert.equal(h.stats().clicked,0);
+});
+test('confirmed success survives a close failure and is skipped by the next job',async()=>{
+  const h=harness({closeError:true});await h.start().task;
+  assert.equal(h.runner.snapshot().counts.success,1);assert.equal(h.runner.snapshot().counts.unknown,0);assert.equal(h.history['1:48'].status,'success');
+  const next=harness({history:h.history});await next.start({quantity:2}).task;
+  assert.deepEqual(next.clicks,['2:48','3:48']);assert.equal(next.runner.snapshot().counts.success,2);
+});
+test('background clock is source-only and bounds each short wait',async()=>{
+  const h=background();assert.equal((await h.call('wait',{ms:350},h.source)).ok,true);assert.deepEqual(h.waits,[350]);
+  for(const ms of [0,-1,1001,NaN,20.5])assert.equal((await h.call('wait',{ms},h.source)).ok,false);
+  assert.equal((await h.call('wait',{ms:350})).ok,false);assert.equal((await h.call('wait',{ms:350},{...h.source,frameId:2})).ok,false);
+});
+test('source discard protection never activates a tab and is restored after termination',async()=>{
+  const h=background();const first=await h.call('start',{tabId:2,options:{}});
+  assert.deepEqual(h.updates,[{id:2,autoDiscardable:false}]);
+  await h.call('progress',{state:{jobId:first.data.jobId,status:'completed'}},h.source);
+  assert.deepEqual(h.updates,[{id:2,autoDiscardable:false},{id:2,autoDiscardable:true}]);
+  assert.equal(h.data.session.lease,null);
 });

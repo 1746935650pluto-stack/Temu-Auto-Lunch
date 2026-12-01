@@ -1,6 +1,47 @@
 /* Reads and applies the site's saved search templates through its own UI. */
 (() => {
   'use strict';
+  // DOM changes wake the check immediately; the bounded background clock is a fallback.
+  async function until(check, {wait, timeout=30000, interval=250, root=document.documentElement, error='网站状态未能确认'}) {
+    const deadline = Date.now() + timeout;
+    let observer, wake, clock;
+    try {
+      if (typeof MutationObserver === 'function' && root) {
+        observer = new MutationObserver(() => wake?.());
+        observer.observe(root, {subtree:true,childList:true,attributes:true,characterData:true});
+      }
+      for (;;) {
+        const result = check();
+        if (result) return result;
+        if (Date.now() >= deadline) throw Error(error);
+        let signal;
+        const changed = new Promise(resolve => { signal=resolve; wake=resolve; });
+        if (!clock) clock=wait(interval).then(() => {clock=null;});
+        try { await Promise.race([clock, changed]); }
+        finally { if (wake === signal) wake=null; }
+      }
+    } finally { wake=null; observer?.disconnect(); }
+  }
+  async function closeModal({expected, current, visible, wait, blockers, allowed='', canRetry=()=>true, label}) {
+    blockers(allowed);
+    if (!current()) return; // The website/user already closed the settled result.
+    if (!expected || current() !== expected) throw Error(label+'已变化，请手动检查；未关闭其他窗口');
+    let attempts=0, nextAttempt=0;
+    await until(() => {
+      blockers(allowed);
+      const root=current();
+      if (!root) return true;
+      if (root !== expected) throw Error(label+'已变化，请手动检查；未关闭其他窗口');
+      if (attempts < 3 && Date.now() >= nextAttempt && canRetry()) {
+        const control=root.querySelector('.arco-modal-close-btn');
+        if (!visible(control) || control.disabled) throw Error('找不到'+label+'关闭按钮，请手动检查');
+        // Retry only the close control, never the product's collection button.
+        attempts++; nextAttempt=Date.now()+3000; control.click();
+      }
+      return !current();
+    }, {wait, timeout:30000, error:label+'未关闭，已保留采集记录并停止后续商品'});
+  }
+  globalThis.GeekbiModalTools = {until, closeModal};
   function createTools({visible, text, wait, blockers, readListing}) {
     const modal = () => [...document.querySelectorAll('.arco-modal')].find(el => visible(el) && text(el.querySelector('.arco-modal-title')) === '搜索模板设置');
     const button = () => [...document.querySelectorAll('button')].find(el => visible(el) && el.querySelector('.arco-icon-bookmark'));
@@ -75,13 +116,8 @@
       throw Error('模板页数过多，请在网站整理模板后重试');
     }
     async function close() {
-      const root = modal(); if (!root) return;
-      const control = root.querySelector('.arco-modal-close-btn');
-      if (!visible(control)) throw Error('无法关闭模板窗口，请手动关闭');
-      control.click();
-      const deadline=Date.now()+5000;
-      while (modal() && Date.now()<deadline) await wait(150);
-      if (modal()) throw Error('模板窗口未关闭');
+      const root = modal();
+      await closeModal({expected:root,current:modal,visible,wait,blockers,allowed:'搜索模板设置',label:'模板窗口'});
     }
     return {
       selected: () => text(button()),

@@ -1,5 +1,6 @@
 from contextlib import closing
 import http.client
+import json
 import os
 from pathlib import Path
 import re
@@ -18,7 +19,13 @@ class ReleaseRuntimeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             folder=Path(folder);archive=folder/'release.zip';create_release(archive)
             app=folder/'app';data=folder/'data';data.mkdir()
-            with zipfile.ZipFile(archive) as package:package.extractall(app)
+            with zipfile.ZipFile(archive) as package:
+                extension='browser-extensions/geekbi-collection/'
+                manifest=json.loads(package.read(extension+'manifest.json'))
+                for script in manifest['content_scripts']:
+                    for name in script['js']:
+                        self.assertIn(extension+name,package.namelist(),name)
+                package.extractall(app)
             with closing(socket.socket()) as probe:
                 probe.bind(('127.0.0.1',0));port=probe.getsockname()[1]
             env={**os.environ,'TEMU_DATA_ROOT':str(data),'APP_MODE':'demo','PORT':str(port),'HOST':'127.0.0.1',

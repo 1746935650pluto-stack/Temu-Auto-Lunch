@@ -10,12 +10,38 @@
     return rect.width>0 && rect.height>0 && rect.right>0 && rect.bottom>0 && rect.left<innerWidth && rect.top<innerHeight;
   };
   const text = el => String(el?.textContent || '').replace(/\s+/g, ' ').trim();
-  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const rpc = async (action, extra = {}) => {
     const reply = await chrome.runtime.sendMessage({scope, action, ...extra});
     if (!reply?.ok) throw Error(reply?.error || '扩展后台未响应');
     return reply.data;
   };
+  const wait = ms => rpc('wait', {ms});
+  const modalTools = globalThis.GeekbiModalTools;
+  let settledModal = null;
+  let clockUsers=0, clockToken='', clockWaiting='', clockReady, clockAcknowledge;
+  async function retainPageClock() {
+    if (clockUsers++ === 0) {
+      clockToken=crypto.randomUUID();
+      const acknowledged=new Promise(resolve => {clockAcknowledge=resolve;});
+      clockReady=Promise.race([acknowledged,wait(1000).then(() => {throw Error('后台采集组件未连接，请刷新极鲸云页面后重新读取');})]);
+      window.postMessage({source:'temu-geekbi-animation-control',token:clockToken,active:true},location.origin);
+    }
+    let released=false;
+    const release=() => {
+      if (released) return; released=true;
+      if (--clockUsers === 0) window.postMessage({source:'temu-geekbi-animation-control',token:clockToken,active:false},location.origin);
+    };
+    try { await clockReady;return release; } catch(error) { release();throw error; }
+  }
+  window.addEventListener('message',event => {
+    const data=event.data;
+    if (event.source===window && event.origin===location.origin && data?.source==='temu-geekbi-animation-ready' && data.active===true && clockUsers && data.token===clockToken) {clockAcknowledge?.();return;}
+    if (event.source!==window || event.origin!==location.origin || data?.source!=='temu-geekbi-animation-clock' || !clockUsers || data.token!==clockToken || typeof data.tick!=='string' || data.tick.length>32 || clockWaiting===clockToken) return;
+    const token=clockToken; clockWaiting=token;
+    void wait(100).then(() => {
+      if (clockUsers && token===clockToken) window.postMessage({source:'temu-geekbi-animation-tick',token,tick:data.tick},location.origin);
+    }).catch(() => {}).finally(() => {if(clockWaiting===token)clockWaiting='';});
+  });
   const modals = () => [...document.querySelectorAll('.arco-modal')].filter(visible);
   const collectionModal = () => modals().find(el => text(el.querySelector('.arco-modal-title')) === '一键上架');
   function blockers(allowedModal = '') {
@@ -50,6 +76,7 @@
   }
   async function collect(item, beforeClick) {
     blockers();
+    settledModal = null;
     if (collectionModal()) throw Error('请先关闭当前“一键上架”窗口，再重新开始');
     const listing = readListing();
     const entry = listing.items.find(row => row.id === item.id);
@@ -65,22 +92,26 @@
     await beforeClick();
     if (!button.isConnected || readListing().fingerprint !== listing.fingerprint) throw Error('点击前列表发生变化，已停止');
     button.click();
-    const deadline = Date.now() + 90000;
-    while (Date.now() < deadline) {
-      await wait(350);
-      blockers();
-      if (location.href !== listing.url) return {status: 'unknown', message: '采集期间页面地址变化，结果未确认'};
-      const modal = collectionModal();
-      if (!modal) continue;
-      const status = text(modal.querySelector('.loading-text'));
-      const open = modal.querySelector('.open-collect-box-btn');
-      // The step heading always contains “采集完成”; it is not a receipt.
-      if (status === '采集完成' && visible(open) && !open.disabled) return {status: 'success', message: '采集完成'};
-      const error = text(modal.querySelector('.error-message, .error-text, .arco-alert-content')) || status;
-      if (/登录|授权|验证|限流|频繁|次数.*(?:上限|不足)/.test(error)) return {status: 'unknown', message: error};
-      if (/采集失败|采集出错|商品不存在|商品已下架/.test(error)) return {status: 'failed', message: error};
-    }
-    return {status: 'unknown', message: '90 秒内未确认结果，请核对采集箱；未重复点击'};
+    try {
+      return await modalTools.until(() => {
+        blockers();
+        if (location.href !== listing.url) return {status:'unknown',message:'采集期间页面地址变化，结果未确认'};
+        const modal = collectionModal();
+        if (!modal) return false;
+        const status = text(modal.querySelector('.loading-text'));
+        const open = modal.querySelector('.open-collect-box-btn');
+        // Static step headings are not receipts. Capture the exact settled window.
+        if (status === '采集完成' && visible(open) && !open.disabled) {
+          settledModal=modal; return {status:'success',message:'采集完成'};
+        }
+        const error = text(modal.querySelector('.error-message, .error-text, .arco-alert-content')) || status;
+        if (/登录|授权|验证|限流|频繁|次数.*(?:上限|不足)/.test(error)) return {status:'unknown',message:error};
+        if (/采集失败|采集出错|商品不存在|商品已下架/.test(error)) {
+          settledModal=modal; return {status:'failed',message:error};
+        }
+        return false;
+      }, {wait,timeout:90000,interval:350,error:'90 秒内未确认结果，请核对采集箱；未重复点击'});
+    } catch (error) { return {status:'unknown',message:error.message}; }
   }
   const adapter = {
     history: () => rpc('historyGet'),
@@ -92,13 +123,12 @@
     },
     collect,
     closeResult: async () => {
-      const modal = collectionModal(), close = modal?.querySelector('.arco-modal-close-btn');
-      if (!visible(close)) throw Error('无法确认采集窗口已关闭，请手动检查');
-      close.click();
-      const deadline = Date.now() + 5000;
-      while (collectionModal() && Date.now() < deadline) await wait(150);
-      if (collectionModal()) throw Error('采集窗口未关闭，已停止后续商品');
-      await wait(500);
+      await modalTools.closeModal({expected:settledModal,current:collectionModal,visible,wait,blockers,label:'采集窗口',
+        canRetry:() => {
+          const status=text(settledModal?.querySelector('.error-message, .error-text, .arco-alert-content')) || text(settledModal?.querySelector('.loading-text'));
+          return status==='采集完成' || /采集失败|采集出错|商品不存在|商品已下架/.test(status);
+        }});
+      settledModal=null;
     },
     nextPage: async previous => {
       const pager = [...document.querySelectorAll('.arco-pagination')].find(visible);
@@ -134,12 +164,14 @@
     if (!templates) throw Error('请重新加载新版采集扩展，再刷新极鲸云页面');
     templateBusy = true; templateAction=action;
     templateTask=(async()=>{
+      let releaseClock;
       try {
+        releaseClock=await retainPageClock();
         if (action === 'templates') return await templates.list();
         appliedTemplate = ''; preparedMode=''; preparedFingerprint='';
         const result = await templates.apply(name); appliedTemplate = name; preparedMode='template'; preparedFingerprint=result.fingerprint;
         return {...await withReceipts(result),mode:'template',state:runner.snapshot()};
-      } finally { templateBusy = false;templateTask=null;templateAction=''; }
+      } finally { releaseClock?.();templateBusy = false;templateTask=null;templateAction=''; }
     })();
     return templateTask;
   }
@@ -159,7 +191,12 @@
         case 'start': {
           if (templateBusy || !preparedMode || message.options?.mode!==preparedMode || message.options?.fingerprint!==preparedFingerprint) throw Error('请先读取当前状态，或应用搜索模板并读取商品');
           if(preparedMode==='template' && (!appliedTemplate || templates?.selected()!==appliedTemplate || message.options?.templateName!==appliedTemplate))throw Error('搜索模板已变化，请重新读取');
-          const {state, task} = runner.start(message.options); void task.catch(error => console.error('采集状态上报失败', error.message)); return state;
+          const releaseClock=await retainPageClock();
+          try {
+            const {state, task} = runner.start(message.options);
+            void task.catch(error => console.error('采集状态上报失败', error.message)).finally(releaseClock);
+            return state;
+          } catch(error) { releaseClock();throw error; }
         }
         case 'stop': return runner.stop();
         default: throw Error('不支持的采集操作');

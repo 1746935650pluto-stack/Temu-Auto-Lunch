@@ -32,6 +32,7 @@ RELEASE_FILES = (
     'collection-sync.js', 'automatic-tasks.js', 'live-editor.js',
     'browser-extensions/geekbi-collection/manifest.json',
     'browser-extensions/geekbi-collection/runner.js',
+    'browser-extensions/geekbi-collection/page-clock.js',
     'browser-extensions/geekbi-collection/templates.js',
     'browser-extensions/geekbi-collection/collector.js',
     'browser-extensions/geekbi-collection/background.js',

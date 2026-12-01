@@ -1,10 +1,23 @@
 'use strict';
 const SCOPE = 'geekbi-collection-v1', HISTORY = 'geekbi-collection-history-v1';
-let lease = null, writes = Promise.resolve();
+let lease = null, writes = Promise.resolve(), releasing=null;
 const ready = chrome.storage.session.get('lease').then(data => { lease = data.lease || null; });
 const sourceUrl = value => { try { const url = new URL(value); return url.protocol === 'https:' && ['www.geekbi.com', 'geekbi.com'].includes(url.hostname); } catch { return false; } };
 const hostUrl = value => { try { const url = new URL(value); return url.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(url.hostname) && url.port === '8787'; } catch { return false; } };
 const saveLease = async value => { lease = value; await chrome.storage.session.set({lease}); };
+async function releaseLease() {
+  if (releasing) return releasing;
+  const previous=lease;
+  releasing=(async () => {
+    // Keep the lease until restoration finishes so another start cannot race it.
+    if (typeof previous?.originalAutoDiscardable === 'boolean') {
+      try { await chrome.tabs.update(previous.tabId, {autoDiscardable:previous.originalAutoDiscardable}); }
+      catch { /* The user may have closed the source tab. */ }
+    }
+    await saveLease(null);
+  })();
+  try { await releasing; } finally { releasing=null; }
+}
 async function sourceTab(id) {
   if (!Number.isInteger(id)) throw Error('请选择极鲸云标签页');
   const tab = await chrome.tabs.get(id);
@@ -30,6 +43,13 @@ async function handle(message, sender) {
     else await chrome.tabs.create({url: 'http://127.0.0.1:8787/?page=collectionAutomation'});
     return true;
   }
+  // A short service-worker timer is independent of the hidden page's timer budget.
+  // Only our top-level Geekbi content script can request it; never activate a tab.
+  if (message.action === 'wait' && isSource && (!sender.frameId || sender.frameId === 0)) {
+    if (!Number.isInteger(message.ms) || message.ms < 10 || message.ms > 1000) throw Error('无效的后台等待时间');
+    await new Promise(resolve => setTimeout(resolve, message.ms));
+    return true;
+  }
   if (isSource && ['historyGet', 'historyPut', 'progress'].includes(message.action)) {
     if (message.action === 'historyGet') { await writes; return (await chrome.storage.local.get(HISTORY))[HISTORY] || {}; }
     if (!lease || lease.tabId !== sender.tab.id) throw Error('当前标签页未持有采集任务');
@@ -37,7 +57,7 @@ async function handle(message, sender) {
       const state = message.state;
       if (state?.jobId !== lease.jobId) throw Error('任务标识不一致');
       await chrome.storage.session.set({['state:' + sender.tab.id]: state});
-      if (['completed', 'stopped', 'needsReview', 'exhausted'].includes(state.status)) await saveLease(null);
+      if (['completed', 'stopped', 'needsReview', 'exhausted'].includes(state.status)) await releaseLease();
       return true;
     }
     if (!/^\d+:\d*$/.test(message.id || '') || message.row?.id !== message.id || !['processing', 'success', 'failed', 'unknown'].includes(message.row.status)) throw Error('无效的采集记录');
@@ -63,19 +83,23 @@ async function handle(message, sender) {
       const live = await send(message.tabId, 'status');
       const stored = (await chrome.storage.session.get('state:' + message.tabId))['state:' + message.tabId];
       if (!live.jobId && stored?.jobId) {
-        if (lease?.tabId === message.tabId) await saveLease(null);
+        if (lease?.tabId === message.tabId) await releaseLease();
         return stored.status === 'running' ? {...stored, status: 'needsReview', message:'极鲸云页面已刷新，任务停止；未确认的商品请手动核对'} : stored;
       }
       return live;
-    } catch (error) { if (lease?.tabId === message.tabId) await saveLease(null); throw error; }
+    } catch (error) { if (lease?.tabId === message.tabId) await releaseLease(); throw error; }
   }
   if (message.action === 'stop') return send(message.tabId, 'stop');
   if (message.action === 'start') {
     if (lease) throw Error('已有采集任务正在运行，请先等待结束或停止原任务');
     const jobId = crypto.randomUUID();
     await saveLease({tabId: message.tabId, jobId});
-    try { return await send(message.tabId, 'start', {options: {...message.options, jobId}}); }
-    catch (error) { await saveLease(null); throw error; }
+    try {
+      const tab = await sourceTab(message.tabId);
+      await saveLease({...lease, originalAutoDiscardable:tab.autoDiscardable !== false});
+      await chrome.tabs.update(tab.id, {autoDiscardable:false});
+      return await send(message.tabId, 'start', {options: {...message.options, jobId}});
+    } catch (error) { if (lease?.jobId === jobId) await releaseLease(); throw error; }
   }
   throw Error('不支持的操作');
 }
@@ -84,4 +108,4 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   handle(message, sender).then(data => respond({ok:true, data}), error => respond({ok:false, error:error.message}));
   return true;
 });
-chrome.tabs.onRemoved.addListener(id => { void ready.then(async () => { if (lease?.tabId === id) await saveLease(null); }); });
+chrome.tabs.onRemoved.addListener(id => { void ready.then(async () => { if (lease?.tabId === id) await releaseLease(); }); });

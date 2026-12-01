@@ -54,3 +54,41 @@ test('a missing template never applies another row as fallback',async()=>{
 test('an empty template list remains empty and does not invent a default',async()=>{
   const h=setup([[]]);assert.equal((await h.tools.list()).length,0);assert.ok(h.stats().now>3000);
 });
+
+test('modal mutation confirms closure even if the fallback clock has not fired',async()=>{
+  let notify, disconnected=0, shown=true, clicked=0;
+  const root={querySelector:()=>({click:()=>{clicked++;queueMicrotask(()=>{shown=false;notify();});}})};
+  const context={document:{documentElement:{}},Date,MutationObserver:class{constructor(fn){notify=fn;}observe(){}disconnect(){disconnected++;}}};
+  vm.runInNewContext(source,context);
+  await context.GeekbiModalTools.closeModal({expected:root,current:()=>shown?root:null,visible:()=>true,wait:()=>new Promise(()=>{}),blockers:()=>{},label:'采集窗口'});
+  assert.equal(clicked,1);assert.equal(disconnected,1);
+});
+
+function frameClock(hidden=true) {
+  let serial=0, handler, visibility;
+  const frames=new Map(), messages=[], canceled=[];
+  const window={requestAnimationFrame:fn=>{frames.set(++serial,fn);return serial;},cancelAnimationFrame:id=>canceled.push(id),addEventListener:(_,fn)=>handler=fn,postMessage:message=>messages.push(message)};
+  const document={hidden,addEventListener:(_,fn)=>visibility=fn};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'..','browser-extensions','geekbi-collection','page-clock.js'),'utf8'),{window,document,location:{origin:'https://www.geekbi.com'},performance:{now:()=>42},queueMicrotask});
+  const send=(data,origin='https://www.geekbi.com')=>handler({source:window,origin,data});
+  const control=(active,token='test')=>send({source:'temu-geekbi-animation-control',active,token});
+  const pulse=()=>send({...messages.at(-1),source:'temu-geekbi-animation-tick'});
+  return {window,document,frames,messages,canceled,send,control,pulse,visibility:()=>visibility()};
+}
+test('hidden site animation runs from background pulses exactly once, preserving nested frames',()=>{
+  const h=frameClock();let calls=0;h.control(true);
+  const id=h.window.requestAnimationFrame(()=>{calls++;h.window.requestAnimationFrame(()=>calls++);});
+  assert.equal(calls,0);h.pulse();assert.equal(calls,1);h.frames.get(id)(90);assert.equal(calls,1);
+  h.pulse();assert.equal(calls,2);assert.equal(h.messages.filter(x=>x.source==='temu-geekbi-animation-clock').length,2);
+});
+test('inactive and visible pages keep native frames; cancel and foreign messages cannot invoke callbacks',()=>{
+  const h=frameClock(false);let calls=0;
+  h.control(true);const id=h.window.requestAnimationFrame(()=>calls++);assert.equal(h.messages.filter(x=>x.source==='temu-geekbi-animation-clock').length,0);h.frames.get(id)(3);assert.equal(calls,1);
+  h.document.hidden=true;const cancel=h.window.requestAnimationFrame(()=>calls++);h.window.cancelAnimationFrame(cancel);h.pulse();assert.equal(calls,1);
+  h.window.requestAnimationFrame(()=>calls++);h.send({...h.messages.at(-1),source:'temu-geekbi-animation-tick'},'https://evil.test');assert.equal(calls,1);
+  h.control(false);h.pulse();assert.equal(calls,1);
+});
+test('a frame queued while visible is serviced when the running tab becomes hidden',()=>{
+  const h=frameClock(false);let calls=0;h.control(true);h.window.requestAnimationFrame(()=>calls++);
+  h.document.hidden=true;h.visibility();h.pulse();assert.equal(calls,1);
+});
