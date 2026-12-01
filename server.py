@@ -74,7 +74,7 @@ DATA_ROOT.mkdir(parents=True, exist_ok=True)
 ACCOUNT_SLOT_STORE = AccountSlotStore(DATA_ROOT / 'account_slots.sqlite3')
 # Keep a build marker adjacent to the version so an equal-length version bump
 # cannot reuse a stale timestamp-based Python bytecode cache on Windows.
-APP_VERSION = '1.2.223'
+APP_VERSION = '1.2.224'
 DAILY_STATISTICS = DailyStatistics()
 ACCOUNT_CONFIG_LOCK = RLock()
 ACCOUNT_MUTATIONS_ACTIVE = 0
@@ -1100,6 +1100,17 @@ def _source_sku_price_multiplier_declarations(item: dict[str, Any], multiplier: 
             Decimal('0.01'), rounding=ROUND_HALF_UP)
         declarations[str(sku_id)] = _normalize_automation_price(declaration)
     return declarations
+
+
+def _automation_source_price_limit_issue(item: dict[str, Any], multiplier: Any, limit: Any) -> str:
+    """Inspect all calculated declarations before any copy or save request."""
+    ceiling = Decimal(_normalize_automation_price(limit))
+    declarations = _source_sku_price_multiplier_declarations(item, multiplier)
+    exceeding = [(sku, Decimal(value)) for sku, value in declarations.items() if Decimal(value) > ceiling]
+    if not exceeding:
+        return ''
+    sku, highest = max(exceeding, key=lambda pair: pair[1])
+    return f'申报价超过上限：SKU {sku} 倍数后 {highest:.2f} 元，上限 {ceiling:.2f} 元；整件商品未处理，请人工核查'
 
 
 def _normalize_automation_price_offset(value: Any) -> Decimal:
@@ -3179,7 +3190,7 @@ class AppHandler(SimpleHTTPRequestHandler):
                 "viewCacheNamespace": workbench_id(ROOT, DATA_ROOT),
                 "resourceVersion": assets_version,
                 "pendingUpdate": assets_version != APP_VERSION,
-                "capabilities": {"aiSizeReference": True, "poolFiltering": True, "poolIds": [1, 2, 3],
+                "capabilities": {"skuPriceLimit": True, "aiSizeReference": True, "poolFiltering": True, "poolIds": [1, 2, 3],
                                  "independentPoolPublishing": True,
                                  "exclusiveBackend": True, "snapshotRouteRecovery": True,
                                  "activityEvents": True, "localViewCache": True,
@@ -4254,6 +4265,8 @@ class AppHandler(SimpleHTTPRequestHandler):
                         return
                     shop_ids = sorted({shop for values in shops_by_detail.values() for shop in values})
                 price_mode = body.get('priceMode', 'floor')
+                if price_mode == 'source_multiplier' and body.get('priceLimit') not in (None, ''):
+                    raise ValueError('此旧入口不能保留超限记录，请使用自动化池的跨账号批量保存')
                 if price_mode == 'floor':
                     price_floor = _normalize_automation_price(body.get('price', '160'))
                     prices = [_randomize_automation_price(price_floor) for _ in unique_detail_ids]

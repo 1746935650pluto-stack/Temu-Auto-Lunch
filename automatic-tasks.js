@@ -27,6 +27,8 @@
     $('autoTaskPriceField').hidden = pricing !== 'floor'; $('autoTaskMultiplierField').hidden = pricing !== 'source_multiplier';
     $('autoTaskPrice').disabled = pricing !== 'floor'; $('autoTaskPrice').required = pricing === 'floor';
     $('autoTaskMultiplier').disabled = pricing !== 'source_multiplier'; $('autoTaskMultiplier').required = pricing === 'source_multiplier';
+    $('autoTaskPriceLimitField').hidden = pricing !== 'source_multiplier';
+    $('autoTaskPriceLimit').disabled = pricing !== 'source_multiplier'; $('autoTaskPriceLimit').required = pricing === 'source_multiplier';
     $('autoTaskOffsetField').hidden = pricing !== 'source_add';
     $('autoTaskOffset').disabled = pricing !== 'source_add'; $('autoTaskOffset').required = pricing === 'source_add';
     $('autoTaskSubmit').textContent = submitting ? '正在提交…' : mode === 'now' ? '立即执行：编辑并发布' : '创建定时编辑发布任务';
@@ -99,11 +101,15 @@
       mode, startAt: mode === 'now' ? null : Date.parse($('autoTaskTime').value + ':00+08:00') / 1000,
       everyMinutes: mode === 'interval' ? Number($('autoTaskEvery').value) : 60, priceMode: $('autoTaskPriceMode').value,
       price: $('autoTaskPrice').value, priceMultiplier: $('autoTaskMultiplier').value,
+      priceLimit: $('autoTaskPriceMode').value === 'source_multiplier' ? $('autoTaskPriceLimit').value : '',
       priceOffset: $('autoTaskOffset').value,
       publishInterval: Number($('autoTaskPublishInterval').value), confirmation: 'AUTOMATIC_EDIT_AND_PUBLISH'};
   }
   async function submit(event) {
     event.preventDefault(); if (submitting || !optionsReady || !$('autoTaskConfirm').checked || !$('autoTaskForm').reportValidity()) return;
+    if ($('autoTaskPriceMode').value === 'source_multiplier' && config?.skuPriceLimit !== true) {
+      $('autoTaskMessage').textContent = '后台尚未更新到支持申报价上限的版本，请安全重启后台后再提交。'; return;
+    }
     const body = payload(), signature = JSON.stringify(body);
     if (!requestKey || signature !== requestSignature) { requestKey = crypto.randomUUID().replaceAll('-', ''); requestSignature = signature; }
     submitting = true; controls();

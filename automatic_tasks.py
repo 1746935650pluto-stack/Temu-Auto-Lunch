@@ -83,7 +83,7 @@ class AutomaticTasks:
                 people.setdefault(key, {'key': key, 'accountId': row['sourceAccountId'],
                                         'name': row['personName'] or '未匹配人员',
                                         'personId': str(row['personId'])})
-        return {**config, 'people': sorted(people.values(), key=lambda row: (
+        return {**config, 'skuPriceLimit': True, 'people': sorted(people.values(), key=lambda row: (
             row['accountId'], int(row['personId']))) }
 
     def _validate(self, body):
@@ -122,6 +122,8 @@ class AutomaticTasks:
             self.b._normalize_automation_price(price)
         elif pricing == 'source_multiplier':
             self.b._normalize_automation_price_multiplier(multiplier)
+            if body.get('priceLimit') not in (None, ''):
+                self.b._normalize_automation_price(body['priceLimit'])
         elif pricing == 'source_add':
             self.b._normalize_automation_price_offset(body.get('priceOffset', ''))
         else:
@@ -130,6 +132,7 @@ class AutomaticTasks:
                   'targetScope': account['scope'], 'shopId': positive(body.get('shopId')), 'site': site,
                   'count': count, 'publishInterval': interval, 'priceMode': pricing, 'price': price,
                   'priceMultiplier': multiplier, 'mode': mode, 'everyMinutes': every,
+                  'priceLimit': str(body.get('priceLimit') or '') if pricing == 'source_multiplier' else '',
                   'priceOffset': str(body.get('priceOffset', '0')),
                   'startAt': start if mode != 'now' else None,
                   'sourceScopes': {str(a['id']): a['scope'] for a in sources}}
@@ -196,6 +199,7 @@ class AutomaticTasks:
         selected = []
         request = {k: config[k] for k in ('site', 'priceMode', 'price', 'priceMultiplier')}
         request['priceOffset'] = config.get('priceOffset', '0')
+        request['priceLimit'] = config.get('priceLimit', '')
         request.update(targetMode='manual', editConcurrency=8,
                        targets=[{'targetAccountId': config['targetAccountId'], 'shopId': config['shopId']}])
         for offset in range(0, len(rows), 50):
@@ -244,13 +248,17 @@ class AutomaticTasks:
             states[account] = self.b.automation_pool(account).job_states([r['jobId'] for r in jobs if r['accountId'] == account])
         for row in jobs:
             row['job'] = states[row['accountId']].get(row['jobId'])
-        ready = [r for r in jobs if r['job'] and r['job']['status'] == 'ready_publish' and (r['accountId'], r['jobId']) not in attempted]
+            row['manualPriceLimitResume'] = bool(json.loads(row['transfer']['payload']).get('manualPriceLimitResume'))
+        ready = [r for r in jobs if r['job'] and r['job']['status'] == 'ready_publish'
+                 and not r['manualPriceLimitResume'] and (r['accountId'], r['jobId']) not in attempted]
         pending = sum(r['status'] in {'queued', 'running'} for r in transfers)
         pending += sum(bool(r['job'] and r['job']['status'] in {'queued', 'running'}) for r in jobs)
         if self.b._automation_publish_lock.locked():
             pending += sum(bool(r['job'] and r['job']['status'] == 'ready_publish' and (r['accountId'], r['jobId']) in attempted) for r in jobs)
         published = sum(bool(r['job'] and r['job']['status'] == 'done') for r in jobs)
         issues = [r['message'] for r in transfers if r['status'] not in {'queued', 'running', 'done'}]
+        issues.extend('申报价上限已由人工调整，商品保存后等待手动发布' for r in jobs
+                      if r['manualPriceLimitResume'] and r['job'] and r['job']['status'] == 'ready_publish')
         issues.extend((r['job'] or {}).get('message', '本轮保存任务已移除') for r in jobs
                       if not r['job'] or r['job']['status'] not in {'queued', 'running', 'ready_publish', 'done'})
         return {'ready': ready, 'pending': pending, 'published': published, 'saved': len(jobs), 'issues': issues[:10]}

@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Inter:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=1.2.223" />
+    <link rel="stylesheet" href="./styles.css?v=1.2.224" />
   </head>
   <body>
     <div class="app-shell">
@@ -33,7 +33,7 @@
         </nav>
         <div class="sidebar-footer">
           <div class="api-state"><i id="apiStateDot"></i><span id="apiStateText">妙手接口待配置</span></div>
-          <span class="app-version" data-resource-version="1.2.223">当前版本 V1.2.223</span>
+          <span class="app-version" data-resource-version="1.2.224">当前版本 V1.2.224</span>
         </div>
       </aside>
       <div class="pane-resizer app-sidebar-resizer" id="appSidebarResizer" role="separator" aria-label="调整侧边栏宽度" aria-orientation="vertical" title="拖动调整侧边栏宽度"></div>
@@ -380,6 +380,7 @@
               <label>申报价方式<select id="autoTaskPriceMode"><option value="floor">固定下限 X ～ X+20</option><option value="source_multiplier">原始 SKU 价格倍数</option><option value="source_add">原价格 + X</option></select></label>
               <label id="autoTaskPriceField">申报价下限 X<input id="autoTaskPrice" type="number" min="0.01" step="0.01" value="160" /></label>
               <label id="autoTaskMultiplierField" hidden>原始 SKU 价格倍数<input id="autoTaskMultiplier" type="number" min="0.01" step="0.01" value="1.5" /></label>
+              <label id="autoTaskPriceLimitField" hidden>SKU 申报价上限（元）<input id="autoTaskPriceLimit" type="number" min="0.01" max="1000000" step="0.01" placeholder="请输入上限" disabled /></label>
               <label id="autoTaskOffsetField" hidden>加价 X（人民币）<input id="autoTaskOffset" type="number" min="0" max="999999.99" step="0.01" value="0" disabled /></label>
               <label>发布间隔（秒）<input id="autoTaskPublishInterval" type="number" min="1" max="600" step="1" value="1" required /></label>
             </div>
@@ -788,24 +789,24 @@
     </div>
 
     <div class="toast hidden" id="toast"></div>
-    <script src="./proportion-chart.js?v=1.2.223&build=2"></script>
-    <script src="./data-statistics.js?v=1.2.223"></script>
-    <script src="./order-shop-chart.js?v=1.2.223"></script>
-    <script src="./navigation-state.js?v=1.2.223"></script>
-    <script src="./account-context.js?v=1.2.223"></script>
-  <script src="./shipping-bindings.js?v=1.2.223"></script>
-  <script src="./local-view-cache.js?v=1.2.223"></script>
-  <script src="./live-status.js?v=1.2.223"></script>
+    <script src="./proportion-chart.js?v=1.2.224&build=2"></script>
+    <script src="./data-statistics.js?v=1.2.224"></script>
+    <script src="./order-shop-chart.js?v=1.2.224"></script>
+    <script src="./navigation-state.js?v=1.2.224"></script>
+    <script src="./account-context.js?v=1.2.224"></script>
+  <script src="./shipping-bindings.js?v=1.2.224"></script>
+  <script src="./local-view-cache.js?v=1.2.224"></script>
+  <script src="./live-status.js?v=1.2.224"></script>
   <script src="./virtual-list.js?v=1.2.173"></script>
-  <script src="./diagnostics-panel.js?v=1.2.223"></script>
-  <script src="./shared-automation.js?v=1.2.223"></script>
-  <script src="./pricing-workbench.js?v=1.2.223"></script>
-  <script src="./app.js?v=1.2.223"></script>
-    <script src="./collection-sync.js?v=1.2.223"></script>
-    <script src="./automatic-tasks.js?v=1.2.223"></script>
-    <script src="./desktop-ui.js?v=1.2.223"></script>
-    <script src="./size-reference.js?v=1.2.223"></script>
-    <script src="./live-editor.js?v=1.2.223"></script>
+  <script src="./diagnostics-panel.js?v=1.2.224"></script>
+  <script src="./shared-automation.js?v=1.2.224"></script>
+  <script src="./pricing-workbench.js?v=1.2.224"></script>
+  <script src="./app.js?v=1.2.224"></script>
+    <script src="./collection-sync.js?v=1.2.224"></script>
+    <script src="./automatic-tasks.js?v=1.2.224"></script>
+    <script src="./desktop-ui.js?v=1.2.224"></script>
+    <script src="./size-reference.js?v=1.2.224"></script>
+    <script src="./live-editor.js?v=1.2.224"></script>
     <script src="./zhihou.js?v=1.2.173"></script>
   </body>
 </html>

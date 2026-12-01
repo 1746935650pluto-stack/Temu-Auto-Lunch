@@ -19,7 +19,7 @@ GROUPS = {'processing': ('queued', 'running'),
           'attention': ('needs_input', 'needs_review', 'failed', 'interrupted'),
           'publish': ('ready_publish',), 'history': ('done', 'canceled')}
 
-FAILURE_CATEGORIES = frozenset({'template', 'size_chart', 'attributes', 'database', 'transient', 'unknown', 'none'})
+FAILURE_CATEGORIES = frozenset({'template', 'size_chart', 'attributes', 'database', 'transient', 'price_limit', 'unknown', 'none'})
 
 
 def explicit_attribute_rejection(message):
@@ -45,6 +45,8 @@ def failure_category(status, step, message):
     if status not in GROUPS['attention']:
         return 'none'
     text = str(message or '').casefold()
+    if text.startswith(('申报价超过上限：', '申报价上限检查无法完成：')):
+        return 'price_limit'
     if any(word in text for word in ('尺码', '尺寸表', 'size chart', 'sizechart', 'size template', 'sizetemplate', 'groupidandvaluemap')):
         return 'size_chart'
     if step in {'freight', 'warehouse'} or any(word in text for word in ('运费模板', '仓库', '物流配置', 'freight template', 'warehouse')):

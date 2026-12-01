@@ -269,3 +269,14 @@ test('failed recovery keeps detail and selection available for correction',async
   await assert.rejects(context.jobAction(jobs[0],'resume'),/账号不可用/);
   assert.equal(removed,0);assert.ok(state.modal);assert.equal(state.jobs.selected.size,1);
 });
+
+
+test('price-limit review offers adjustment and keeps the item out of copy reconciliation',async()=>{
+ const {context,document}=setup();let adjusted=null,reconciled=false;context.adjustPriceLimit=row=>{adjusted=row.transfer_id;};context.reconcile=()=>{reconciled=true;};
+ const transfer={type:'transfer',key:'transfer:limit',transfer_id:'limit',status:'needs_review',priceLimitHold:true,available:true,
+   message:'申报价超过上限：SKU A',payload:{sourceAccountId:1,targetAccountId:2,detailId:123,shopIds:[7],priceLimit:'150'}};
+ context.rows('jobs',response([transfer]));const line=document.getElementById('sharedJobsList').children[0];
+ const buttons=line.querySelectorAll('button');assert.ok(buttons.some(b=>b.textContent==='调整上限并继续'));
+ assert.ok(!buttons.some(b=>b.textContent==='核查副本／继续'));await buttons.find(b=>b.textContent==='调整上限并继续').dispatch('click');
+ assert.equal(adjusted,'limit');assert.equal(reconciled,false);
+});

@@ -538,6 +538,14 @@ class AutomationRouteTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '最多保留四位小数'):
             server._source_sku_price_multiplier_declarations(item, '1.00001')
 
+    def test_legacy_batch_rejects_cap_instead_of_silently_ignoring_it(self):
+        server.AUTOMATION_POOL.put_item(123, 'site', 0, {'title':'测试商品','skuMap':{'first':{'price':'100'}}})
+        body={'detailIds':[123],'shopId':456,'site':'US','priceMode':'source_multiplier',
+              'priceMultiplier':'1.5','priceLimit':'120','confirmation':'AUTOMATE_AND_SAVE_BATCH'}
+        with patch.dict(os.environ, {'APP_MODE':'live'}), patch.object(server,'Thread') as worker:
+            status,result=self.request('POST','/api/automation/batch-run',body)
+            self.assertEqual(status,400);self.assertIn('旧入口',result['error']);worker.assert_not_called()
+
     def test_batch_run_can_use_source_price_multiplier(self):
         server.AUTOMATION_POOL.put_item(123, 'site', 0, {
             'title': '测试商品', 'skuMap': {'first': {'price': '100'}},

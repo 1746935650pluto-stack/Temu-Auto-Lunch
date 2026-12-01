@@ -748,3 +748,25 @@ test('manual queue reload keeps a separate explicit confirmation path',()=>{
   assert.ok(source.includes("button('一键重新加载排队任务',reloadQueuedWork)"));
   assert.ok(source.includes("result.localAccounts.length"));
 });
+
+
+test('multiplier preview refuses unsupported backend and includes a valid cap without submitting automatically',async()=>{
+ const nodes={sharedPriceMode:{value:'source_multiplier'},sharedPriceLimit:{value:'250.50'}};
+ const state={capabilities:{skuPriceLimit:false},config:{mode:'live'},pool:{selected:new Map([['1:123',{sourceAccountId:1,detailId:123}]])}};
+ const element=(tag,text='',className='')=>({tag,text,className,children:[],append(...a){this.children.push(...a)},prepend(...a){this.children.unshift(...a)}});
+ const calls=[],modal=()=>{const d={content:element('div'),message:element('p'),overlay:{remove(){}}};state.modal=d;return d;};
+ const ctx=vm.createContext({state,element,modal,$:id=>nodes[id]||{value:'1'},chosenTargets:()=>[],name:id=>String(id),shopName:(a,b)=>String(b),
+ button:(text,action)=>({text,action}),api:async(route,body)=>{calls.push({route,body});return {previewId:'p',copyCount:0,taskCount:0,priceLimitCount:1,skipped:[],transfers:[{sourceAccountId:1,detailId:123,title:'item',shopIds:[7],targetAccountId:1,priceLimitIssue:'超限'}]};}});
+ vm.runInContext(functions('  async function preview()', '  async function bindPeople()'),ctx);
+ await assert.rejects(ctx.preview(),/后台尚未更新/);assert.equal(calls.length,0);
+ state.capabilities.skuPriceLimit=true;await ctx.preview();assert.equal(calls[0].body.priceLimit,'250.50');assert.equal(calls.length,1);
+ assert.equal(state.modal.content.children[0].children[0].disabled,false);assert.match(state.modal.message.textContent,/待处理/);
+ nodes.sharedPriceLimit.value='0';await assert.rejects(ctx.preview(),/申报价上限/);assert.equal(calls.length,1);
+});
+
+test('problem category filter carries the price limit through the full query',()=>{
+ const nodes={sharedJobsFailure:{value:'price_limit'}};
+ const ctx=vm.createContext({state:{jobs:{page:1,pageSize:50,group:'attention'}},URLSearchParams,$:id=>nodes[id]||null});
+ vm.runInContext(functions('  function params(', '  async function refresh'),ctx);
+ assert.equal(ctx.params('jobs').get('failureCategory'),'price_limit');
+});

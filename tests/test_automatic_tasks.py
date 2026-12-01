@@ -82,6 +82,40 @@ class AutomaticTaskTests(unittest.TestCase):
         self.assertEqual(self.auto.listing()['tasks'][0]['runs'][0]['state'], 'completed')
         self.auto.tick(); self.assertEqual(len(self.published), 2)
 
+    def test_scheduled_price_limit_is_persisted_and_never_publishes_held_item(self):
+        item=copy.deepcopy(self.remote[(1,123)])
+        for sku in item['skuMap'].values(): sku['price']='100'
+        server.automation_pool(1).put_item(123,'site',0,item)
+        self.create(priceMode='source_multiplier',priceMultiplier='1.5',priceLimit='149.99')
+        self.auto.tick(); transfers=self.transfers();self.assertEqual(len(transfers),1)
+        self.assertEqual(json.loads(transfers[0]['payload'])['priceLimit'],'149.99')
+        self.calls.clear();self.service.prepare_transfer(transfers[0]);self.assertEqual(self.calls,[])
+        self.assertEqual(self.transfers()[0]['status'],'needs_review')
+        self.finish();self.assertEqual(self.published,[])
+        self.assertEqual(self.service.job_rows(),[])
+
+    def test_manually_resumed_limit_hold_is_never_auto_published(self):
+        item=copy.deepcopy(self.remote[(1,123)])
+        for sku in item['skuMap'].values():sku['price']='100'
+        self.remote[(1,123)]=copy.deepcopy(item);server.automation_pool(1).put_item(123,'site',0,item)
+        self.add_item(124);high=copy.deepcopy(self.remote[(1,124)])
+        for sku in high['skuMap'].values():sku['price']='200'
+        self.remote[(1,124)]=copy.deepcopy(high);server.automation_pool(1).put_item(124,'site',0,high)
+        self.create(count=2,priceMode='source_multiplier',priceMultiplier='1.5',priceLimit='150')
+        self.auto.tick()
+        for row in self.transfers(): self.service.prepare_transfer(row)
+        held=next(row for row in self.transfers() if row['status']=='needs_review')
+        self.service.resume_transfer({'transferId':held['transfer_id'],'priceLimit':'300','confirmation':'RESUME_SHARED_TO_QUEUE'},launch=False)
+        resumed=next(row for row in self.transfers() if row['transfer_id']==held['transfer_id'])
+        self.assertTrue(json.loads(resumed['payload'])['manualPriceLimitResume'])
+        self.service.prepare_transfer(resumed)
+        self.jobs_ready()
+        with patch.object(self.service,'publish',side_effect=self.fake_publish): self.auto.tick()
+        jobs=self.service.job_rows();held_id=next(j['jobId'] for j in jobs if j['detailId']==124)
+        self.assertNotIn(held_id,[ref['jobId'] for ref in self.published])
+        self.assertEqual(server.automation_pool(1).get_job(held_id)['status'],'ready_publish')
+        self.assertEqual(len(self.published),1)
+
     def test_source_add_schedule_keeps_offset_and_prepares_original_sku_prices(self):
         self.create(priceMode='source_add', priceOffset='12.50')
         self.auto.tick()

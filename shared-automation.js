@@ -351,6 +351,14 @@
     const selected = [...state.jobs.selected.values()], group = state.jobs.group;
     const publish = $('sharedPublishSelected'), retry = $('sharedRetrySelected'), remove = $('sharedDeleteSelected');
     const writable = state.config?.mode === 'live';
+    const categories = $('sharedFailureCategories');
+    if (categories) {
+      categories.hidden = group !== 'attention';
+      for (const node of categories.children) if (node.dataset?.category !== undefined) {
+        node.setAttribute('aria-pressed', String(node.dataset.category === ($('sharedJobsFailure')?.value || '')));
+        if (node.dataset.category === 'price_limit') node.disabled = state.capabilities?.skuPriceLimit !== true;
+      }
+    }
     const pause = $('sharedAutomationPause');
     if (pause) {
       pause.textContent = state.config?.paused ? '恢复自动处理' : '暂停自动处理';
@@ -714,12 +722,13 @@
         message.hidden = !message.textContent;
       }
       // Keep action nodes and keyboard focus while only progress text changes.
-      const signature = [row.status,row.available,state.config?.mode,/database is (locked|busy)/i.test(row.message || '')].join(':');
+      const signature = [row.status,row.available,row.priceLimitHold,state.config?.mode,/database is (locked|busy)/i.test(row.message || '')].join(':');
       if (view.actionsSignature === signature || kind === 'pool') return;
       view.actionsSignature=signature;actions.replaceChildren();
       if (transfer) {
         if (row.status === 'needs_review') {
-          actions.append(button(/database is (locked|busy)/i.test(row.message || '') ? '自动继续' : '核查副本／继续',
+          if (row.priceLimitHold) actions.append(button('调整上限并继续', () => adjustPriceLimit(view.row)));
+          else actions.append(button(/database is (locked|busy)/i.test(row.message || '') ? '自动继续' : '核查副本／继续',
             () => /database is (locked|busy)/i.test(view.row.message || '') ? resumeLockedTransfer(view.row) : reconcile(view.row)));
           actions.append(deleteButton('清除本地副本任务', () => discardTransfer(view.row)));
         }
@@ -903,15 +912,20 @@
     await Promise.allSettled(reads);
   }
   async function preview() {
+    if ($('sharedPriceMode').value === 'source_multiplier' && state.capabilities?.skuPriceLimit !== true)
+      throw Error('后台尚未更新到支持申报价上限的版本，请安全重启后台后再提交');
+    const limit = $('sharedPriceMode').value === 'source_multiplier' ? $('sharedPriceLimit').value.trim() : '';
+    if (($('sharedPriceMode').value === 'source_multiplier' && !/^(?:\d+)(?:\.\d{1,2})?$/.test(limit)) || (limit && (Number(limit) <= 0 || Number(limit) > 1000000)))
+      throw Error('请填写大于 0 且不超过 1000000 元的 SKU 申报价上限，最多两位小数');
     const dialog = modal('跨账号分配预览'); dialog.message.textContent = '正在核对商品、人员归属与目标店铺…';
     const items = [...state.pool.selected.values()].map(r => ({sourceAccountId:r.sourceAccountId,detailId:r.detailId}));
     const plan = await api('preview', {items, targets:chosenTargets($('sharedTargets')), targetMode:$('sharedMode').value,
       site:$('sharedSite').value, priceMode:$('sharedPriceMode').value, price:$('sharedPrice').value,
-      priceMultiplier:$('sharedMultiplier').value, priceOffset:$('sharedOffset').value, editConcurrency:Number($('sharedConcurrency').value)});
+      priceMultiplier:$('sharedMultiplier').value, priceLimit:limit, priceOffset:$('sharedOffset').value, editConcurrency:Number($('sharedConcurrency').value)});
     if (state.modal !== dialog) return;
-    dialog.message.textContent = `将创建 ${plan.copyCount} 个副本、${plan.taskCount} 个保存任务，跳过 ${plan.skipped.length} 个商品／店铺组合。`;
+    dialog.message.textContent = `将创建 ${plan.copyCount} 个副本、${plan.taskCount} 个保存任务，${plan.priceLimitCount || 0} 个超限或价格待核查的商品／店铺组合保留待处理，跳过 ${plan.skipped.length} 个组合。`;
     if (plan.copyCount) dialog.content.append(element('p', '确认后自动核对并补齐属性、复制到目标账号、认领店铺、编辑保存，完成后进入待发布队列。源商品不修改，不会自动发布；资料无法确认或创建结果不明时安全暂停。'));
-    for (const row of plan.transfers) dialog.content.append(element('p', `${name(row.sourceAccountId)} / ${row.detailId}「${row.title}」 → ${row.shopIds.map(id => shopName(row.targetAccountId,id)).join('、')}（${row.needsCopy ? '创建副本' : '复用商品'}）`));
+    for (const row of plan.transfers) dialog.content.append(element('p', `${name(row.sourceAccountId)} / ${row.detailId}「${row.title}」 → ${row.shopIds.map(id => shopName(row.targetAccountId,id)).join('、')}（${row.priceLimitIssue || (row.needsCopy ? '创建副本' : '复用商品')}）`));
     for (const row of plan.skipped) dialog.content.append(element('p', `跳过 ${name(row.sourceAccountId)} / ${row.detailId}：${row.reason}`, 'shared-error'));
     const submit = button('确认分配并提交待发布队列', async () => {
       const data = await api('run', {previewId:plan.previewId, confirmation:'SAVE_SHARED_AUTOMATION_BATCH'});
@@ -920,7 +934,7 @@
       notice(data.paused ? `批次 ${data.batchId} 已排队，自动处理当前暂停；恢复后会继续保存到待发布队列。`
         : `批次 ${data.batchId} 已提交，后台自动处理，完成后进入待发布队列。可继续选择商品，稍后到任务中心查看。`);
     }, true);
-    submit.disabled = !plan.taskCount || state.config.mode !== 'live';
+    submit.disabled = !(plan.taskCount || plan.priceLimitCount) || state.config.mode !== 'live';
     const actions = element('div', '', 'shared-preview-actions');
     actions.append(submit, dialog.message);
     dialog.content.prepend(actions);
@@ -1218,6 +1232,19 @@
       dialog.overlay.remove();state.modal=null;await refresh('jobs');
     },true),element('p',sizeChartValidation ? '妙手已明确拒绝本次创建，目标商品未生成。系统会补齐空的尺码表分组字段后重新创建，不需要填写目标商品 ID。' : '仅当妙手明确返回校验错误时可用。包含的组件优先按源资料映射到目标类目；缺失或无法匹配时提示人工处理，不猜填。英文标题超长时按完整词精简至250字符内；源商品不变，图片、SKU和发货时效保持原资料。'));
   }
+  function adjustPriceLimit(row) {
+    const dialog = modal('调整 SKU 申报价上限');
+    const limit = input('', row.payload?.priceLimit || '', 'number');
+    limit.min='0.01'; limit.max='1000000'; limit.step='0.01';
+    dialog.content.append(element('p',row.message || '该商品的申报价需要人工核查。'), field('新的申报价上限（元）',limit),
+      element('p','确认后重新核查全部 SKU；仍超过上限时不会继续。'),
+      button('确认上限并继续保存', async()=>{
+        try { await api('resume-transfer',{transferId:row.transfer_id,priceLimit:limit.value,confirmation:'RESUME_SHARED_TO_QUEUE'}); }
+        catch (error) { if (state.modal === dialog) dialog.message.textContent = error.message; return; }
+        if (state.modal === dialog) {dialog.overlay.remove();state.modal=null;}
+        notice('已调整上限并重新加入队列，仍需等待保存结果。');await refresh('jobs');
+      },true));
+  }
   async function resumeLockedTransfer(row) {
     await api('resume-transfer',{transferId:row.transfer_id,confirmation:'RESUME_SHARED_TO_QUEUE'});
     notice('本机数据库占用任务已重新排队，正在自动继续处理。');
@@ -1465,7 +1492,7 @@
       personField.append(personHint);node.append(personField);
       content.append(field('来源采集箱',source),field('搜索商品',keyword),
         field('具体状态',select(prefix+'Status',[['','本组全部状态'],...taskGroups[state.jobs.group].statuses.map(s=>[s,statusName(s)])])));
-      content.append(field('问题类型',select(prefix+'Failure',[['','全部问题'],['template','运费模板 / 仓库'],['size_chart','尺码表'],['attributes','商品属性'],['database','数据库占用'],['transient','限流 / 超时'],['unknown','其他待核查']])));
+      content.append(field('问题类型',select(prefix+'Failure',[['','全部问题'],['template','运费模板 / 仓库'],['size_chart','尺码表'],['attributes','商品属性'],['database','数据库占用'],['transient','限流 / 超时'],['price_limit','申报价超上限'],['unknown','其他待核查']])));
       node.append(more,shopHint,content);
     }
     node.append(field('自动化池',select(prefix+'Partition',[['','三个池汇总'],['1','池 1（原池）'],['2','池 2'],['3','池 3（新增）']])));
@@ -1523,6 +1550,7 @@
       field('申报价方式',select('sharedPriceMode',[['floor','固定下限 X ～ X+20'],['source_multiplier','原始 SKU 价格倍数'],['source_add','原价格 + X']])),
       field('申报价下限 X',input('sharedPrice',preferences.price || $('automationSkuPrice')?.value || '160','number')),
       field('原价倍数',input('sharedMultiplier',$('automationPriceMultiplier')?.value || '1.5','number')),
+      field('SKU 申报价上限（元）',input('sharedPriceLimit',preferences.priceLimit ?? '','number')),
       field('加价 X（人民币）',input('sharedOffset',preferences.priceOffset ?? '0','number')),
       field('同时编辑任务数（全账号共享）',input('sharedConcurrency',$('automationEditConcurrency')?.value || '8','number')),
       button('预览分配并批量保存',preview,true),button('移出选中商品',async()=>{
@@ -1539,9 +1567,11 @@
     const poolList=element('div','','shared-list');poolList.id='sharedPoolList';pool.append(poolTools,poolList);
     $('automation').append(pool);
     $('sharedPriceMode').value = $('automationPriceMode')?.value || 'floor';
+    $('sharedPriceLimit').min = '0.01'; $('sharedPriceLimit').max = '1000000'; $('sharedPriceLimit').step = '0.01'; $('sharedPriceLimit').placeholder = '请输入上限';
+    $('sharedPriceLimit').addEventListener('change',()=>window.saveAutomationPreferences?.());
     $('sharedOffset').min = '0'; $('sharedOffset').max = '999999.99'; $('sharedOffset').step = '0.01';
     function priceFields() {
-      for (const [kind, id] of [['floor','sharedPrice'],['source_multiplier','sharedMultiplier'],['source_add','sharedOffset']]) {
+      for (const [kind, id] of [['floor','sharedPrice'],['source_multiplier','sharedMultiplier'],['source_multiplier','sharedPriceLimit'],['source_add','sharedOffset']]) {
         $(id).parentElement.hidden = $('sharedPriceMode').value !== kind;
         $(id).disabled = $('sharedPriceMode').value !== kind;
       }
@@ -1566,7 +1596,17 @@
     tasks.append(activity,poolDetails,todayStats);
     window.WorkbenchDiagnostics?.mount(tasks,name,()=>state.config?.accounts || []);
     const loadState=element('p','正在读取本地任务…','shared-message');loadState.id='sharedTaskLoadState';loadState.setAttribute('role','status');
-    tasks.append(tabs,loadState,toolbar('jobs'),heading,hint);
+    tasks.append(tabs,loadState,toolbar('jobs'),heading);
+    const categories=element('div','','shared-failure-categories'); categories.id='sharedFailureCategories';
+    categories.setAttribute('role','group'); categories.setAttribute('aria-label','按问题类型筛选');
+    for (const [key,label] of [['','全部问题'],['price_limit','申报价超上限'],['template','运费模板 / 仓库'],['size_chart','尺码表'],['attributes','商品属性'],['database','数据库占用'],['transient','限流 / 超时'],['unknown','其他待核查']]) {
+      const choice=button(label,async()=>{
+        $('sharedJobsFailure').value=key;state.jobs.page=1;state.jobs.selected.clear();
+        updateMoreFilters();updateCount('jobs');updateTaskControls();await refresh('jobs');
+      });
+      choice.dataset.category=key;choice.setAttribute('aria-pressed',String(!key));categories.append(choice);
+    }
+    tasks.append(categories,hint);
     const info=element('p','','shared-message');info.id='sharedJobsNotice';info.setAttribute('role','status');tasks.append(info);
     const actionPanel=element('div','','shared-task-actions');actionPanel.append(selectBar('jobs'));
     const release=element('div','','shared-actions'); release.id='sharedJobActions';

@@ -703,18 +703,24 @@ class SharedAutomation:
             copy = copies.get((ref['sourceScope'], ref['detailId'], ref['targetScope']))
             person = resolve_person(ref['sourceAccountId'], ref['detailId'], ref['sourceScope'])
             entry = {**dict(row), 'payload': {k: v for k, v in ref.items()
-                if k in {'sourceAccountId', 'detailId', 'targetAccountId', 'shopIds', 'title'}},
+                if k in {'sourceAccountId', 'detailId', 'targetAccountId', 'shopIds', 'title', 'priceLimit'}},
                 'sourceAccountId': ref['sourceAccountId'], 'accountId': ref['targetAccountId'],
                 'detailId': ref['detailId'], 'title': ref.get('title', ''), 'shopIds': ref['shopIds'], **person,
                 'queuedAt': row['queued_at'],
                 'canResume': row['status'] == 'needs_review' and (not copy or copy['status'] == 'ready'
                     or (copy['status'] == 'needs_review' and self._is_definite_create_rejection(copy['message'])))}
             entry['available'] = ref['sourceAccountId'] in available and ref['targetAccountId'] in available
+            entry['priceLimitHold'] = row['status'] == 'needs_review' and str(row['message']).startswith(('申报价超过上限：', '申报价上限检查无法完成：'))
+            if entry['priceLimitHold']:
+                entry['canResume'] = False
             entry.update(self.transfer_failure_metadata(entry, copy))
             result.append(entry)
         return result
 
     def transfer_failure_metadata(self, row, copy):
+        if str(row.get('message') or '').startswith(('申报价超过上限：', '申报价上限检查无法完成：')):
+            return {'failureCategory': 'price_limit', 'safeBatchAction': '', 'safeBatchEligible': False,
+                    'safeBatchReason': '申报价需要人工核查或调整上限，不能自动批量继续'}
         category = failure_category(row['status'], '', row['message'])
         if category == 'unknown' and copy and self._is_definite_create_rejection(copy['message']):
             category = failure_category(row['status'], '', copy['message'])
@@ -814,6 +820,8 @@ class SharedAutomation:
             self.b._normalize_automation_price(body.get('price', '160'))
         elif price_mode == 'source_multiplier':
             self.b._normalize_automation_price_multiplier(body.get('priceMultiplier', '1.5'))
+            if body.get('priceLimit') not in (None, ''):
+                self.b._normalize_automation_price(body['priceLimit'])
         elif price_mode == 'source_add':
             self.b._normalize_automation_price_offset(body.get('priceOffset', ''))
         else:
@@ -831,6 +839,12 @@ class SharedAutomation:
                 raise ValueError(f"采集箱 {source['id']} 商品 {ref['detailId']} 不在池中")
             if price_mode == 'source_add':
                 self.b._source_sku_price_add_declarations(staged['item'], body['priceOffset'])
+            price_limit_issue = ''
+            if price_mode == 'source_multiplier' and body.get('priceLimit') not in (None, ''):
+                try:
+                    price_limit_issue = self.b._automation_source_price_limit_issue(staged['item'], body.get('priceMultiplier', '1.5'), body['priceLimit'])
+                except ValueError as error:
+                    price_limit_issue = f'申报价上限检查无法完成：{error}；整件商品未处理，请人工核查'
             if any(c['target_account'] == source['id'] and c['target_scope'] == source['scope']
                    and c['target_id'] == ref['detailId'] for c in copies):
                 raise ValueError('该商品是共享池已管理的目标副本，请选择原商品')
@@ -889,10 +903,15 @@ class SharedAutomation:
                     'title': staged['title'], 'sourceVersion': staged['version'], 'site': site,
                     'priceMode': price_mode, 'price': body.get('price', '160'),
                     'priceMultiplier': body.get('priceMultiplier', '1.5'),
+                    'priceLimit': body.get('priceLimit', '') if price_mode == 'source_multiplier' else '',
+                    'priceLimitIssue': price_limit_issue,
                     'priceOffset': body.get('priceOffset', '0'),
                     'needsCopy': source['id'] != target_id and not (copy and copy['target_id'])})
-        plan = {'transfers': transfers, 'skipped': skipped, 'copyCount': sum(r['needsCopy'] for r in transfers),
-                'taskCount': sum(len(r['shopIds']) for r in transfers), 'editConcurrency': concurrency}
+        plan = {'transfers': transfers, 'skipped': skipped,
+                'copyCount': sum(r['needsCopy'] and not r['priceLimitIssue'] for r in transfers),
+                'taskCount': sum(len(r['shopIds']) for r in transfers if not r['priceLimitIssue']),
+                'priceLimitCount': sum(len(r['shopIds']) for r in transfers if r['priceLimitIssue']),
+                'editConcurrency': concurrency}
         if persist:
             preview_id = uuid.uuid4().hex
             with self.db() as connection:
@@ -1206,6 +1225,21 @@ class SharedAutomation:
     def prepare_transfer(self, row):
         transfer = json.loads(row['payload'])
         self._set_transfer(row['transfer_id'], 'running', '正在核对源商品与目标副本')
+        limited_source = None
+        if transfer.get('priceMode') == 'source_multiplier' and transfer.get('priceLimit') not in (None, ''):
+            # Re-read the source snapshot immediately before any remote copy or edit.
+            # The submitted ceiling is frozen with this transfer, including after restart.
+            source = self.b.automation_pool(transfer['sourceAccountId']).get_item(transfer['detailId'])
+            try:
+                if not source:
+                    raise ValueError('源商品快照缺失')
+                issue = self.b._automation_source_price_limit_issue(source['item'], transfer['priceMultiplier'], transfer['priceLimit'])
+            except ValueError as error:
+                issue = f'申报价上限检查无法完成：{error}；整件商品未处理，请人工核查'
+            if issue:
+                self._set_transfer(row['transfer_id'], 'needs_review', issue)
+                return
+            limited_source = source
         target_id = self._ensure_copy(transfer)
         if transfer.get('preparationNotes'):
             with self.db() as connection:
@@ -1224,7 +1258,7 @@ class SharedAutomation:
             staged = pool.get_item(target_id)
             prices = {}
             if transfer['priceMode'] in {'source_multiplier', 'source_add'}:
-                source = self.b.automation_pool(transfer['sourceAccountId']).get_item(transfer['detailId'])
+                source = limited_source or self.b.automation_pool(transfer['sourceAccountId']).get_item(transfer['detailId'])
                 if not source:
                     raise ValueError('源商品快照缺失，不能根据原始价格计算申报价')
                 if transfer['priceMode'] == 'source_add':
@@ -1456,7 +1490,8 @@ class SharedAutomation:
                 connection.execute("UPDATE shared_copies SET target_id=?,status='ready',message='已确认目标商品，已自动恢复' WHERE copy_key=?",
                                    (target_id, copy['copy_key']))
                 connection.execute("""UPDATE shared_transfers SET status='queued',message='已确认目标副本，正在自动继续处理',updated=?
-                    WHERE status='needs_review' AND json_extract(payload,'$.sourceScope')=?
+                    WHERE status='needs_review' AND message NOT LIKE '申报价超过上限：%'
+                      AND message NOT LIKE '申报价上限检查无法完成：%' AND json_extract(payload,'$.sourceScope')=?
                       AND json_extract(payload,'$.detailId')=? AND json_extract(payload,'$.targetScope')=?""",
                                    (time.time(), copy['source_scope'], copy['source_id'], copy['target_scope']))
             # A copy reservation is written before its remote create request.
@@ -1505,7 +1540,8 @@ class SharedAutomation:
                   ON c.source_scope=json_extract(t.payload,'$.sourceScope')
                  AND c.source_id=json_extract(t.payload,'$.detailId')
                  AND c.target_scope=json_extract(t.payload,'$.targetScope')
-                WHERE t.status='needs_review' AND c.status='needs_review'"""))
+                WHERE t.status='needs_review' AND t.message NOT LIKE '申报价超过上限：%'
+                  AND t.message NOT LIKE '申报价上限检查无法完成：%' AND c.status='needs_review'"""))
             for row in size_chart_rejections:
                 if not self._is_repairable_size_chart_rejection(row['message']):
                     continue
@@ -1531,6 +1567,21 @@ class SharedAutomation:
             transfer = json.loads(row['payload'])
             self.check_account(transfer['sourceAccountId'], transfer['sourceScope'])
             self.check_account(transfer['targetAccountId'], transfer['targetScope'])
+            price_hold = str(row['message'] or '').startswith(('申报价超过上限：', '申报价上限检查无法完成：'))
+            if price_hold and row['status'] == 'needs_review':
+                if safe_batch or body.get('priceLimit') in (None, ''):
+                    raise ValueError('该商品申报价需要人工核查，请填写新的上限后继续')
+                limit = self.b._normalize_automation_price(body['priceLimit'])
+                source = self.b.automation_pool(transfer['sourceAccountId']).get_item(transfer['detailId'])
+                if not source:
+                    raise ValueError('源商品快照缺失，请先处理商品资料')
+                issue = self.b._automation_source_price_limit_issue(source['item'], transfer['priceMultiplier'], limit)
+                if issue:
+                    raise ValueError(issue)
+                transfer['priceLimit'] = limit
+                transfer['priceLimitIssue'] = ''
+                # A manual override authorizes saving, not an automatic publish.
+                transfer['manualPriceLimitResume'] = True
             if row['status'] != 'needs_review':
                 return {'queued': row['status'] in {'queued', 'running'}, 'duplicate': True, 'status': row['status']}
             copy = next((c for c in self._copies() if c['source_scope'] == transfer['sourceScope']
@@ -1540,7 +1591,14 @@ class SharedAutomation:
             if copy and (copy['status'] == 'creating' or (copy['status'] == 'needs_review'
                     and not self._is_definite_create_rejection(copy['message']))):
                 raise ValueError('已有副本创建结果不明，必须核查后继续，不会重复创建')
-            self._set_transfer(transfer_id, 'queued', '正在自动补齐资料、复制并保存到待发布队列')
+            if price_hold:
+                with self.db() as connection:
+                    result = connection.execute("UPDATE shared_transfers SET payload=?,status='queued',message=?,updated=? WHERE transfer_id=? AND status='needs_review'",
+                        (encoded(transfer), '已调整申报价上限；将重新核对后继续保存', time.time(), transfer_id))
+                    if result.rowcount != 1:
+                        raise ValueError('任务状态已变化，请刷新后重试')
+            else:
+                self._set_transfer(transfer_id, 'queued', '正在自动补齐资料、复制并保存到待发布队列')
         if launch and not self.is_paused():
             Thread(target=self.dispatch, daemon=True).start()
         return {'queued': True, 'paused': self.is_paused(), 'transferId': transfer_id}
@@ -1554,6 +1612,8 @@ class SharedAutomation:
         if not row or row['status'] != 'needs_review':
             raise ValueError('仅允许核查待处理的副本任务')
         transfer = json.loads(row['payload'])
+        if str(row['message'] or '').startswith(('申报价超过上限：', '申报价上限检查无法完成：')):
+            raise ValueError('请通过调整上限入口处理该商品')
         self.check_account(transfer['sourceAccountId'], transfer['sourceScope'])
         self.check_account(transfer['targetAccountId'], transfer['targetScope'])
         copies = [c for c in self._copies() if c['source_scope'] == transfer['sourceScope']

@@ -123,6 +123,109 @@ class SharedAutomationTests(unittest.TestCase):
             rows = list(connection.execute('SELECT * FROM shared_transfers WHERE batch_id=?', (plan['previewId'],)))
         return plan, rows
 
+    def test_price_limit_stops_before_cross_account_copy_and_can_resume_after_manual_adjustment(self):
+        source = copy.deepcopy(self.remote[(1, 123)])
+        source['skuMap'][';second;'] = copy.deepcopy(next(iter(source['skuMap'].values())))
+        for index, sku in enumerate(source['skuMap'].values()):
+            sku['price'] = str(100 + index * 100)
+        server.automation_pool(1).put_item(123, 'site', 0, source)
+        self.remote[(1,123)] = copy.deepcopy(source)
+        request = {**self.request_data(), 'priceMode': 'source_multiplier', 'priceMultiplier': '1.5', 'priceLimit': '250'}
+        plan = self.service.preview(request)
+        self.assertEqual(plan['taskCount'], 0)
+        self.assertEqual(plan['copyCount'], 0)
+        self.assertEqual(plan['priceLimitCount'], 2)
+        self.assertIn('300.00', plan['transfers'][0]['priceLimitIssue'])
+        self.service.execute({'previewId': plan['previewId'], 'confirmation': 'SAVE_SHARED_AUTOMATION_BATCH'}, launch=False)
+        with self.service.db() as db:
+            row = db.execute('SELECT * FROM shared_transfers WHERE batch_id=?', (plan['previewId'],)).fetchone()
+        self.calls.clear()
+        self.service.prepare_transfer(row)
+        self.assertEqual(self.calls, [], 'no vendor call, copy, claim, save or publish before the guard')
+        self.assertEqual(self.service.job_rows(), [])
+        self.assertIsNotNone(server.automation_pool(1).get_item(123))
+        with self.service.db() as db:
+            held = dict(db.execute('SELECT * FROM shared_transfers WHERE transfer_id=?', (row['transfer_id'],)).fetchone())
+        self.assertEqual(held['status'], 'needs_review')
+        self.assertIn('申报价超过上限', held['message'])
+        listed = self.service.listing('jobs', {'taskGroup':['attention'], 'failureCategory':['price_limit']})
+        self.assertEqual(listed['total'], 1)
+        self.assertEqual(listed['entries'][0]['failureCategory'], 'price_limit')
+        self.assertTrue(listed['entries'][0]['priceLimitHold'])
+        self.assertFalse(listed['entries'][0]['safeBatchEligible'])
+        with self.assertRaisesRegex(ValueError, '新的上限'):
+            self.service.resume_transfer({'transferId':held['transfer_id'], 'confirmation':'RESUME_SHARED_TO_QUEUE'}, launch=False)
+        with self.assertRaisesRegex(ValueError, '超过上限'):
+            self.service.resume_transfer({'transferId':held['transfer_id'], 'priceLimit':'299.99', 'confirmation':'RESUME_SHARED_TO_QUEUE'}, launch=False)
+        with self.service.db() as db:
+            self.assertEqual(db.execute('SELECT status FROM shared_transfers WHERE transfer_id=?', (held['transfer_id'],)).fetchone()['status'],'needs_review')
+        self.service.resume_transfer({'transferId':held['transfer_id'], 'priceLimit':'300', 'confirmation':'RESUME_SHARED_TO_QUEUE'}, launch=False)
+        with self.service.db() as db:
+            queued = db.execute('SELECT * FROM shared_transfers WHERE transfer_id=?', (held['transfer_id'],)).fetchone()
+        self.assertEqual(json.loads(queued['payload'])['priceLimit'], '300')
+        self.service.prepare_transfer(queued)
+        jobs = self.service.job_rows()
+        self.assertEqual(len(jobs), 2)
+        self.assertTrue(all(row['status']=='queued' for row in jobs))
+        self.assertFalse(any(path == server.HALF_PUBLISH for _, path, _ in self.calls))
+
+    def test_price_limit_is_rechecked_after_submission_before_remote_copy(self):
+        source=copy.deepcopy(self.remote[(1,123)])
+        for sku in source['skuMap'].values(): sku['price']='100'
+        server.automation_pool(1).put_item(123, 'site', 0, source)
+        request={**self.request_data(), 'priceMode':'source_multiplier', 'priceMultiplier':'1.5', 'priceLimit':'150'}
+        plan=self.service.preview(request)
+        self.assertEqual(plan['priceLimitCount'],0, 'equal to the limit is allowed')
+        self.service.execute({'previewId':plan['previewId'],'confirmation':'SAVE_SHARED_AUTOMATION_BATCH'},launch=False)
+        with self.service.db() as db: row=db.execute('SELECT * FROM shared_transfers WHERE batch_id=?',(plan['previewId'],)).fetchone()
+        next(iter(source['skuMap'].values()))['price']='100.01'
+        server.automation_pool(1).put_item(123,'site',0,source)
+        self.calls.clear(); self.service.prepare_transfer(row)
+        self.assertEqual(self.calls,[])
+        with self.service.db() as db: held=db.execute('SELECT status,message FROM shared_transfers WHERE transfer_id=?',(row['transfer_id'],)).fetchone()
+        self.assertEqual(held['status'],'needs_review');self.assertIn('150.02',held['message'])
+
+    def test_capped_prices_use_the_same_source_snapshot_even_if_it_changes_during_copy(self):
+        item=copy.deepcopy(self.remote[(1,123)])
+        for sku in item['skuMap'].values(): sku['price']='100'
+        server.automation_pool(1).put_item(123,'site',0,item);self.remote[(1,123)]=copy.deepcopy(item)
+        request={**self.request_data(),'priceMode':'source_multiplier','priceMultiplier':'1.5','priceLimit':'150'}
+        plan=self.service.preview(request);self.service.execute({'previewId':plan['previewId'],'confirmation':'SAVE_SHARED_AUTOMATION_BATCH'},launch=False)
+        with self.service.db() as db: row=db.execute('SELECT * FROM shared_transfers WHERE batch_id=?',(plan['previewId'],)).fetchone()
+        ensure=self.service._ensure_copy
+        def source_changed(transfer):
+            updated=copy.deepcopy(item)
+            for sku in updated['skuMap'].values(): sku['price']='200'
+            server.automation_pool(1).put_item(123,'site',0,updated)
+            return ensure(transfer)
+        with patch.object(self.service,'_ensure_copy',side_effect=source_changed): self.service.prepare_transfer(row)
+        jobs=self.service.job_rows();self.assertEqual(len(jobs),2)
+        for job in jobs:
+            saved=server.automation_pool(job['accountId']).get_job(job['jobId'])
+            self.assertTrue(all(value=='150.00' for value in saved['skuPrices'].values()))
+
+    def test_restart_reconciliation_never_requeues_price_limit_holds(self):
+        item=copy.deepcopy(self.remote[(1,123)])
+        for sku in item['skuMap'].values():sku['price']='100'
+        server.automation_pool(1).put_item(123,'site',0,item)
+        req={**self.request_data(),'priceMode':'source_multiplier','priceMultiplier':'1.5','priceLimit':'149'}
+        plan=self.service.preview(req);self.service.execute({'previewId':plan['previewId'],'confirmation':'SAVE_SHARED_AUTOMATION_BATCH'},launch=False)
+        with self.service.db() as db: row=db.execute('SELECT * FROM shared_transfers WHERE batch_id=?',(plan['previewId'],)).fetchone()
+        self.service.prepare_transfer(row);payload=json.loads(row['payload'])
+        with self.service.db() as db:
+            db.execute("INSERT INTO shared_copies VALUES (?,?,?,?,?,?,NULL,'needs_review',?,?)",
+                ('copy-with-known-id',payload['sourceAccountId'],payload['sourceScope'],payload['detailId'],payload['targetAccountId'],payload['targetScope'],'{}','已确认创建目标商品 ID 10001'))
+        self.service.recover()
+        with self.service.db() as db: held=db.execute('SELECT status,message FROM shared_transfers WHERE transfer_id=?',(row['transfer_id'],)).fetchone()
+        self.assertEqual(held['status'],'needs_review');self.assertIn('申报价超过上限',held['message'])
+
+    def test_invalid_price_limits_rejected_and_legacy_multiplier_remains_compatible(self):
+        for value in ('0','-1','NaN','0.001','1000001'):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.service.preview({**self.request_data(),'priceMode':'source_multiplier','priceLimit':value})
+        plan=self.service.preview({**self.request_data(),'priceMode':'source_multiplier','priceMultiplier':'1.5'})
+        self.assertEqual(plan['priceLimitCount'],0)
+
     def test_source_add_survives_restart_and_cross_account_copy(self):
         source = self.remote[(1, 123)]
         expected = {}

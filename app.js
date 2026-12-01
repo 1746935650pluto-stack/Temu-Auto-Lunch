@@ -1167,6 +1167,7 @@ function saveAutomationPreferences() {
       price: $('#automationSkuPrice').value,
       priceMode: $('#automationPriceMode').value,
       priceMultiplier: $('#automationPriceMultiplier').value,
+      priceLimit: $('#sharedPriceLimit')?.value ?? automationPreferences().priceLimit ?? '',
       priceOffset: $('#automationPriceOffset').value,
       intervalSeconds: $('#publishQueuePublishInterval').value,
       publishIntervalDefaultVersion: 2,

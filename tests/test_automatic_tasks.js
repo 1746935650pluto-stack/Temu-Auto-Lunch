@@ -6,7 +6,7 @@ const path = require('node:path');
 const source = fs.readFileSync(path.join(__dirname, '..', 'automatic-tasks.js'), 'utf8');
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const response = (data, ok = true) => ({ok, json: async () => ok ? {data} : {error: 'fixture failure'}});
-const options = () => ({mode: 'live', accounts: [1, 2].map(id => ({id, name: 'Box ' + id, configured: true})),
+const options = () => ({mode: 'live', skuPriceLimit:true, accounts: [1, 2].map(id => ({id, name: 'Box ' + id, configured: true})),
   targets: [1, 2].map(accountId => ({accountId, name: 'Box ' + accountId,
     shops: [{shopId: 7, shopNick: '<img onerror=x>'}], sites: [{key: 'US', value: '美国'}]})),
   people: [1, 2].map(accountId => ({key: `${accountId}:11`, accountId, personId: '11', name: 'Same name'}))});
@@ -130,4 +130,21 @@ test('history polling is read-only, retains old records on failure and renders n
   assert.equal(s.element('autoTaskList').children.length, 1);
   assert.match(s.element('autoTaskListMessage').textContent, /读取失败/);
   assert.ok(s.requests.every(r => !r.init.method));
+});
+
+
+test('multiplier task sends the required SKU cap and keeps it disabled for other modes', async()=>{
+ const s=await opened();s.element('autoTaskPriceMode').value='source_multiplier';s.element('autoTaskPriceMode').listeners.change();
+ assert.equal(s.element('autoTaskPriceLimitField').hidden,false);assert.equal(s.element('autoTaskPriceLimit').required,true);
+ s.element('autoTaskPriceLimit').value='250.50';s.element('autoTaskConfirm').checked=true;
+ const pending=submit(s),body=JSON.parse(s.requests[2].init.body);assert.equal(body.priceLimit,'250.50');
+ s.requests[2].reject(Error('fixture offline'));await pending;
+ s.element('autoTaskPriceMode').value='floor';s.element('autoTaskPriceMode').listeners.change();assert.equal(s.element('autoTaskPriceLimit').disabled,true);
+});
+
+test('multiplier task refuses an older backend that cannot enforce the cap',async()=>{
+ const s=setup();s.window.automaticTasks.open();const old=options();delete old.skuPriceLimit;
+ s.requests[0].resolve(response(old));s.requests[1].resolve(response({tasks:[]}));await settle();
+ s.element('autoTaskShop').value='2:7';s.element('autoTaskSite').value='US';s.element('autoTaskPriceMode').value='source_multiplier';s.element('autoTaskPriceLimit').value='250';s.element('autoTaskConfirm').checked=true;
+ await submit(s);assert.equal(s.requests.length,2);assert.match(s.element('autoTaskMessage').textContent,/后台尚未更新/);
 });

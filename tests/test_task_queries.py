@@ -14,7 +14,7 @@ from automation_pool import AutomationPool
 from collection_people import PersonnelStore, collector_id
 from partitioned_pool import PartitionedPool
 from shared_automation import SharedAutomation
-from task_queries import TaskQueries, job_failure_metadata, reader
+from task_queries import TaskQueries, failure_category, job_failure_metadata, reader
 
 
 class QueryFixture(unittest.TestCase):
@@ -113,6 +113,18 @@ class TaskQueriesTests(QueryFixture):
         self.assertEqual(info['failureCategory'], 'attributes')
         self.assertEqual(info['safeBatchAction'], 'retry')
         self.assertTrue(info['safeBatchEligible'])
+
+    def test_price_limit_filter_counts_all_matching_transfers_across_pages(self):
+        self.transfers(125)
+        with self.service.db() as db:
+            db.execute("UPDATE shared_transfers SET message='申报价超过上限：SKU A 300 元' WHERE transfer_id < 't0072'")
+        query={'taskGroup':['attention'],'failureCategory':['price_limit']}
+        first=self.service.listing('jobs',{**query,'page':['1']})
+        second=self.service.listing('jobs',{**query,'page':['2']})
+        self.assertEqual((first['total'],len(first['entries']),len(second['entries'])),(72,50,22))
+        self.assertTrue(all(row['failureCategory']=='price_limit' for row in first['entries']+second['entries']))
+        self.assertEqual(self.service.listing('jobs',{**query,'accountId':['1']})['total'],0)
+        self.assertEqual(self.service.listing('jobs',{**query,'accountId':['2']})['total'],72)
 
     def test_transfer_only_queue_has_real_second_and_third_pages(self):
         self.transfers(125)
@@ -293,3 +305,10 @@ class TaskQueriesTests(QueryFixture):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class PriceLimitCategoryTests(unittest.TestCase):
+    def test_price_limit_is_distinct_and_never_classified_as_bulk_safe(self):
+        message='申报价超过上限：SKU A 倍数后 301.00 元，上限 300.00 元；整件商品未处理，请人工核查'
+        self.assertEqual(failure_category('needs_review','',message),'price_limit')
+        self.assertFalse(job_failure_metadata({'status':'needs_review','step':'preflight','message':message})['safeBatchEligible'])

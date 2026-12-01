@@ -1212,3 +1212,9 @@ body:has(#collectionAutomation.active) .collection-context-bar { display:none; }
 @media(max-width:650px){.geekbi-query-fields { grid-template-columns:1fr; }.geekbi-keyword-group { grid-column:auto; }.geekbi-field-caption { flex-basis:58px; }.geekbi-keyword-controls { flex-wrap:wrap; }.geekbi-keyword-controls input { width:50%; }.geekbi-keyword-controls select { width:100%;flex-basis:100%; }.geekbi-select-menu { width:min(450px,75vw); }}
 @media(max-width:1000px){.geekbi-query-fields { grid-template-columns:repeat(2,minmax(0,1fr)); }}
 @media(max-width:600px){.geekbi-query-fields { grid-template-columns:minmax(0,1fr); }.geekbi-query-wide { grid-column:auto; }}
+
+/* Task center: quick filters for all attention records. */
+.shared-failure-categories { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 14px; }
+.shared-failure-categories[hidden] { display:none; }
+.shared-failure-categories .button { padding:7px 12px; border:1px solid #dce6f5; border-radius:8px; background:#fff; color:#516783; }
+.shared-failure-categories .button[aria-pressed="true"] { border-color:#89b1ff; background:#ebf2ff; color:#185fe0; }
