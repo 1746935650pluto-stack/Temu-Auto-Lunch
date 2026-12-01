@@ -1,0 +1,47 @@
+{
+  "manifest_version": 3,
+  "name": "极鲸云批量采集助手",
+  "version": "1.0.6",
+  "description": "配合 TEMU 自动化采集模块，逐件点击极鲸云一键上架，核对采集结果。",
+  "minimum_chrome_version": "120",
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "https://www.geekbi.com/*",
+    "https://geekbi.com/*",
+    "http://127.0.0.1:8787/*",
+    "http://localhost:8787/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "极鲸云批量采集",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.geekbi.com/*",
+        "https://geekbi.com/*"
+      ],
+      "js": [
+        "runner.js",
+        "templates.js",
+        "collector.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "http://127.0.0.1:8787/*",
+        "http://localhost:8787/*"
+      ],
+      "js": [
+        "host.js"
+      ],
+      "run_at": "document_start"
+    }
+  ]
+}

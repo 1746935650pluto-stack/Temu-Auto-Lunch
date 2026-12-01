@@ -1107,3 +1107,73 @@ button.proportion-row:hover, .proportion-row.is-selected { border-color: #b5cefa
 .shared-modal-shell.shared-multi-publish-shell { width: min(1450px, 100%); }
 
 .statistics-chart-select-tip { color:#8a9ab0; margin-left:4px; }
+
+/* Geekbi batch collection */
+body:has(#collectionAutomation.active) .collection-context-bar { display:none; }
+#collectionAutomation { padding:12px 18px; }
+.geekbi-page { max-width:none; margin:0; padding:0; }
+.geekbi-page .button { text-decoration:none; white-space:nowrap; }
+.geekbi-card { margin-bottom:10px; padding:12px; border:1px solid var(--line); border-radius:10px; background:#fff; }
+.geekbi-connection,.geekbi-progress,.geekbi-selection { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.geekbi-connection { margin-bottom:10px; }
+.geekbi-connection strong { color:var(--blue); margin-right:auto; font-size:13px; }
+.geekbi-connection .button,.geekbi-progress .button { padding:7px 10px; min-height:32px; font-size:12px; }
+.geekbi-controls { display:grid; grid-template-columns:minmax(220px,1.4fr) minmax(150px,1fr) auto auto 112px auto auto; align-items:end; gap:8px; }
+.geekbi-controls label { display:grid; gap:5px; font-size:12px; font-weight:500; min-width:0; width:auto; }
+.geekbi-controls select,.geekbi-controls input { min-height:38px; width:100%; min-width:0; padding:8px; border:1px solid var(--line); border-radius:7px; background:#fff; }
+.geekbi-controls .button { min-height:38px; padding:8px 12px; font-size:13px; }
+.geekbi-card p { color:var(--muted); font-size:12px; line-height:1.5; overflow-wrap:anywhere; margin:8px 0 0; }
+.geekbi-card>p:not(#geekbiMessage) { display:inline-block; margin-right:16px; }
+.geekbi-card .geekbi-account-note { color:#7c6a42; }
+#geekbiInstall { margin-bottom:10px; padding:10px 12px; border-radius:7px; background:#f3f6fc; font-size:12px; }
+#geekbiInstall[hidden] { display:none; }
+#geekbiInstall summary { cursor:pointer; font-weight:500; }
+#geekbiInstall code { overflow-wrap:anywhere; }
+.geekbi-progress { justify-content:space-between; font-size:13px; }
+#geekbiMessage { margin:5px 0 8px; }
+.geekbi-selection { justify-content:space-between; font-size:12px; margin:6px 0; }
+.geekbi-selection label { display:flex; align-items:center; gap:7px; width:auto; min-width:max-content; white-space:nowrap; }
+.geekbi-selection input { width:16px; height:16px; flex:0 0 16px; margin:0; accent-color:var(--blue); }
+.geekbi-selection span { color:var(--muted); }
+.geekbi-table-wrap { max-height:calc(100vh - 255px); overflow:auto; }
+.geekbi-table { width:100%; border-collapse:collapse; table-layout:fixed; font-size:13px; }
+.geekbi-table th,.geekbi-table td { text-align:left; padding:10px 8px; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
+.geekbi-table th { position:sticky; top:0; z-index:1; background:#f6f8fc; }
+.geekbi-table th:first-child { width:50px; }
+.geekbi-table th:last-child { width:150px; }
+.geekbi-table small { display:block; font-size:11px; color:var(--muted); margin-top:4px; }
+.geekbi-table input { width:16px; height:16px; accent-color:var(--blue); }
+.geekbi-table [data-status="success"] { color:#19804a; }
+.geekbi-table [data-status="skipped"] { color:#667895; }
+.geekbi-table [data-status="failed"],.geekbi-table [data-status="unknown"],.geekbi-table [data-status="blocked"] { color:#b75125; }
+@media(max-width:1150px) { .geekbi-controls { grid-template-columns:minmax(200px,1fr) minmax(150px,1fr) auto auto; } }
+@media(max-width:720px) { #collectionAutomation { padding:8px; }.geekbi-card { padding:10px; }.geekbi-controls { grid-template-columns:repeat(2,minmax(0,1fr)); }.geekbi-source,.geekbi-template { grid-column:1/-1; }.geekbi-table th:last-child { width:100px; }.geekbi-table-wrap { max-height:65vh; } }
+
+.geekbi-read-actions { display:flex; align-items:center; gap:6px; }
+@media(max-width:720px){.geekbi-read-actions { grid-column:1/-1; }.geekbi-read-actions .button { flex:1; }}
+.geekbi-query { border-top:1px solid var(--line);margin-top:10px;padding-top:8px; }
+.geekbi-query summary { cursor:pointer;font-size:13px;font-weight:600; }
+.geekbi-query-toolbar { display:flex;align-items:end;flex-wrap:wrap;gap:7px;margin:8px 0; }
+.geekbi-query-toolbar label { font-size:11px;display:grid;gap:4px;min-width:160px;flex:1; }
+.geekbi-query-toolbar .button { padding:8px 10px;min-height:34px;font-size:12px; }
+.geekbi-query-fields { display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px 12px; }
+.geekbi-query-fields label { font-size:12px;display:grid;gap:5px;align-content:start;min-width:0; }
+.geekbi-query-fields input,.geekbi-query-fields select,.geekbi-query-fields textarea,.geekbi-query-toolbar input,.geekbi-query-toolbar select { width:100%;min-width:0;box-sizing:border-box;padding:7px 9px;font:inherit;border:1px solid var(--line);border-radius:7px;background:white;color:var(--ink); }
+.geekbi-query-fields select[multiple] { height:80px; }
+.geekbi-query-fields textarea { height:80px;resize:vertical; }
+.geekbi-query-wide { grid-column:span 2; }
+.geekbi-query-range { display:flex;gap:5px; }
+.geekbi-query-note { font-size:11px!important;margin:5px 0 8px!important; }
+.geekbi-multi { border:1px solid #dce6f7;border-radius:9px;background:#f7faff;padding:10px;font-size:12px;font-weight:500;min-width:0; }
+.geekbi-query-categories { grid-column:1/-1; }
+.geekbi-multi-tools { display:flex;align-items:center;gap:8px;margin:8px 0; }
+.geekbi-multi-tools input { flex:1;max-width:350px; }
+.geekbi-multi-tools span { margin-left:auto;white-space:nowrap;color:var(--blue);font-weight:600; }
+.geekbi-multi-tools .button { padding:6px 9px;min-height:30px;font-size:11px; }
+.geekbi-multi-cards { display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:7px;max-height:235px;overflow:auto; }
+.geekbi-query-fields .geekbi-multi-card { display:flex;align-items:center;gap:8px;border:1px solid #dce5f4;background:white;padding:9px;border-radius:8px;cursor:pointer;min-height:38px;box-sizing:border-box;font-size:12px; }
+.geekbi-query-fields .geekbi-multi-card.is-selected { background:#eaf2ff;border-color:#7faaff;color:#155fee; }
+.geekbi-query-fields .geekbi-multi-card input { width:15px;height:15px;padding:0;margin:0;flex:0 0 15px;accent-color:var(--blue); }
+.geekbi-query-fields .geekbi-multi-card[hidden] { display:none; }
+@media(max-width:1000px){.geekbi-query-fields { grid-template-columns:repeat(2,minmax(0,1fr)); }}
+@media(max-width:600px){.geekbi-query-fields { grid-template-columns:minmax(0,1fr); }.geekbi-query-wide { grid-column:auto; }}

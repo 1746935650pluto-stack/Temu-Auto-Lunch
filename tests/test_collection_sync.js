@@ -20,7 +20,7 @@ function setup() {
   const window = {collectionAccountContext: {id: 2},
     clearTimeout: () => {}, setTimeout: (fn, delay) => {timers.push({fn, delay}); return timers.length;},
     sharedAutomation: {refresh: scope => refreshes.push(scope)}};
-  const document = {getElementById: element, createElement: () => ({})};
+  const document = {getElementById: id => id === 'geekbiCollection' ? null : element(id), createElement: () => ({})};
   const fetch = (url, options) => new Promise((resolve, reject) => requests.push({url, options, resolve, reject}));
   vm.runInNewContext(source, {window, document, fetch, Date, Error, JSON});
   return {elements, requests, timers, refreshes, element};

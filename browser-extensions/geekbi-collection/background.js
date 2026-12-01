@@ -1,0 +1,87 @@
+'use strict';
+const SCOPE = 'geekbi-collection-v1', HISTORY = 'geekbi-collection-history-v1';
+let lease = null, writes = Promise.resolve();
+const ready = chrome.storage.session.get('lease').then(data => { lease = data.lease || null; });
+const sourceUrl = value => { try { const url = new URL(value); return url.protocol === 'https:' && ['www.geekbi.com', 'geekbi.com'].includes(url.hostname); } catch { return false; } };
+const hostUrl = value => { try { const url = new URL(value); return url.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(url.hostname) && url.port === '8787'; } catch { return false; } };
+const saveLease = async value => { lease = value; await chrome.storage.session.set({lease}); };
+async function sourceTab(id) {
+  if (!Number.isInteger(id)) throw Error('请选择极鲸云标签页');
+  const tab = await chrome.tabs.get(id);
+  if (!sourceUrl(tab.url)) throw Error('源标签页已离开极鲸云');
+  return tab;
+}
+async function send(tabId, action, extra = {}) {
+  await sourceTab(tabId);
+  let reply;
+  try { reply = await chrome.tabs.sendMessage(tabId, {scope: SCOPE, action, ...extra}); }
+  catch { throw Error('请刷新极鲸云标签页，使新扩展生效后重新读取'); }
+  if (!reply?.ok) throw Error(reply?.error || '极鲸云未响应');
+  return reply.data;
+}
+async function handle(message, sender) {
+  await ready;
+  const isSource = sender.tab && sourceUrl(sender.tab.url), isHost = sender.tab && hostUrl(sender.tab.url);
+  const isPopup = sender.url === chrome.runtime.getURL('popup.html');
+  if (message.action === 'openConsole' && (isSource || isPopup)) {
+    const tabs = await chrome.tabs.query({url: ['http://127.0.0.1:8787/*', 'http://localhost:8787/*']});
+    const found = tabs.find(tab => new URL(tab.url).searchParams.get('page') === 'collectionAutomation');
+    if (found) { await chrome.tabs.update(found.id, {active: true}); await chrome.windows.update(found.windowId, {focused: true}); }
+    else await chrome.tabs.create({url: 'http://127.0.0.1:8787/?page=collectionAutomation'});
+    return true;
+  }
+  if (isSource && ['historyGet', 'historyPut', 'progress'].includes(message.action)) {
+    if (message.action === 'historyGet') { await writes; return (await chrome.storage.local.get(HISTORY))[HISTORY] || {}; }
+    if (!lease || lease.tabId !== sender.tab.id) throw Error('当前标签页未持有采集任务');
+    if (message.action === 'progress') {
+      const state = message.state;
+      if (state?.jobId !== lease.jobId) throw Error('任务标识不一致');
+      await chrome.storage.session.set({['state:' + sender.tab.id]: state});
+      if (['completed', 'stopped', 'needsReview', 'exhausted'].includes(state.status)) await saveLease(null);
+      return true;
+    }
+    if (!/^\d+:\d*$/.test(message.id || '') || message.row?.id !== message.id || !['processing', 'success', 'failed', 'unknown'].includes(message.row.status)) throw Error('无效的采集记录');
+    const write = writes.catch(() => {}).then(async () => {
+      const history = (await chrome.storage.local.get(HISTORY))[HISTORY] || {};
+      history[message.id] = {id: message.id, status: message.row.status, updatedAt: message.row.updatedAt};
+      // Successful and unresolved receipts are never automatically evicted.
+      await chrome.storage.local.set({[HISTORY]: history}); return true;
+    });
+    writes = write; return write;
+  }
+  if (!isHost && !isPopup) throw Error('该页面不能控制采集');
+  if (message.action === 'hello') return {version: chrome.runtime.getManifest().version};
+  if (message.action === 'tabs') return (await chrome.tabs.query({url: ['https://www.geekbi.com/data/*', 'https://geekbi.com/data/*']})).map(({id, title, url}) => ({id, title, url}));
+  if (message.action === 'inspect') return send(message.tabId, 'inspect');
+  if (['templates','applyTemplate','queryRead','queryApply','saveTemplate'].includes(message.action)) {
+    if (lease) throw Error('采集期间不能切换搜索模板');
+    return send(message.tabId,message.action,{templateName:message.templateName,values:message.values});
+  }
+  if (message.action === 'focus') { const tab = await sourceTab(message.tabId); await chrome.tabs.update(tab.id, {active:true}); await chrome.windows.update(tab.windowId, {focused:true}); return true; }
+  if (message.action === 'status') {
+    try {
+      const live = await send(message.tabId, 'status');
+      const stored = (await chrome.storage.session.get('state:' + message.tabId))['state:' + message.tabId];
+      if (!live.jobId && stored?.jobId) {
+        if (lease?.tabId === message.tabId) await saveLease(null);
+        return stored.status === 'running' ? {...stored, status: 'needsReview', message:'极鲸云页面已刷新，任务停止；未确认的商品请手动核对'} : stored;
+      }
+      return live;
+    } catch (error) { if (lease?.tabId === message.tabId) await saveLease(null); throw error; }
+  }
+  if (message.action === 'stop') return send(message.tabId, 'stop');
+  if (message.action === 'start') {
+    if (lease) throw Error('已有采集任务正在运行，请先等待结束或停止原任务');
+    const jobId = crypto.randomUUID();
+    await saveLease({tabId: message.tabId, jobId});
+    try { return await send(message.tabId, 'start', {options: {...message.options, jobId}}); }
+    catch (error) { await saveLease(null); throw error; }
+  }
+  throw Error('不支持的操作');
+}
+chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  if (sender.id !== chrome.runtime.id || message?.scope !== SCOPE) return;
+  handle(message, sender).then(data => respond({ok:true, data}), error => respond({ok:false, error:error.message}));
+  return true;
+});
+chrome.tabs.onRemoved.addListener(id => { void ready.then(async () => { if (lease?.tabId === id) await saveLease(null); }); });

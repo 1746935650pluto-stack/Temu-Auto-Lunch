@@ -68,3 +68,8 @@
 本地预览端点 POST /api/ai/size-reference 只返回缺失单元格及合并尺码表；GET/POST /api/size-reference/template 读写本机列名和开关，不保存远端商品。POST 必须来自当前同源页面，模板保存确认值为 SAVE_SIZE_REFERENCE_TEMPLATE，采用 revision 防旧页面覆盖。单位和字段取自当前模板，不跨类目套用。
 
 比例类 TABLE 属性的 numberValue 必须为纯数字（例如 100、60.5），valueUnit 使用妙手返回的单位。一个合法末尾 %／％ 可在本机规范化，原有比例不缩放；继续按规则核对范围、精度和合计。材质默认值属于用户配置的兜底选择，日志不得冒称实测或已发布成功。
+
+
+## V1.2.222 极鲸云批量采集
+
+自动化采集通过配套 Chrome 扩展操作极鲸云现有的一键上架入口。安装、账号范围、结果判定与中断处理见 [扩展说明](browser-extensions/geekbi-collection/README.md)。采集控制逻辑随 collection-sync.js 加载；无需改变原有采集箱定时同步配置。桌面客户端通过极鲸云入口唤起 Chrome 控制台，采集任务在源标签页执行。

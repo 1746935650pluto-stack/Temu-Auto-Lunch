@@ -201,6 +201,8 @@ function activatePage(pageId) {
   if (pageId === 'dataStatistics') window.dataStatistics?.open();
   if (pageId === 'zhihou') window.zhiHouModule?.refresh();
   if (pageId === 'pricing') window.pricingWorkbench?.open();
+  if (pageId === 'collectionAutomation') window.geekbiCollection?.open();
+  else window.geekbiCollection?.close();
   if (pageId === 'automaticTasks') {
     if (window.automaticTasks) window.automaticTasks.open();
     else if ($('#autoTaskMessage')) $('#autoTaskMessage').textContent = '自动任务模块尚未加载。若刚升级，请等后台同步结束后安全重启，再刷新页面；不会中断当前任务。';

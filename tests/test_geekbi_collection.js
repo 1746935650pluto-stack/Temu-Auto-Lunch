@@ -1,0 +1,221 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const helper = path.join(__dirname, '..', 'browser-extensions', 'geekbi-collection');
+const {createRunner,indexHistory,productKey} = require(path.join(helper, 'runner.js'));
+const item = id => ({id: id + ':48', goodsId: String(id), siteId: '48', title: '商品 ' + id});
+function harness(options = {}) {
+  let page = 0, stopped = false;
+  const pages = options.pages || [[item(1), item(2), item(3)]];
+  const history = structuredClone(options.history || {}), clicks = [], snapshots = [], saves = [];
+  const listing = () => ({items:pages[page], page:page + 1, fingerprint:'page-' + page});
+  const adapter = {
+    history: async () => history,
+    save: async (id, row) => { saves.push(row.status); if (options.saveError === row.status) throw Error('storage unavailable'); history[id] = row; },
+    changed: async state => { snapshots.push(state); options.changed?.(state); },
+    inspect: async () => listing(),
+    guard: async () => { if (stopped) throw Error('筛选已变化'); },
+    collect: async (row, beforeClick) => { await beforeClick(); clicks.push(row.id); if (options.collect) return options.collect(row); return {status:'success', message:'采集完成'}; },
+    closeResult: async () => { if (options.changeAfterClose) stopped = true; },
+    nextPage: async () => { if (page + 1 === pages.length) return null; page++; return listing(); },
+  };
+  const runner = createRunner(adapter);
+  const start = (extra = {}) => runner.start({ids:pages[0].map(row => row.id), quantity:pages[0].length, fingerprint:'page-0', jobId:'test-job', ...extra});
+  return {runner, start, clicks, history, snapshots, saves};
+}
+test('queue records a durable pending receipt before each click, then confirms in order', async () => {
+  const h = harness(); await h.start().task;
+  assert.deepEqual(h.clicks, ['1:48','2:48','3:48']);
+  assert.deepEqual(h.saves, ['processing','success','processing','success','processing','success']);
+  assert.equal(h.runner.snapshot().counts.success, 3);
+  assert.equal(h.runner.snapshot().status, 'completed');
+});
+test('known success is skipped across jobs and repeated pages', async () => {
+  const h = harness({pages:[[item(1),item(2)],[item(2),item(3)]], history:{'1:48':{status:'success'}}});
+  await h.start({quantity:2}).task;
+  assert.deepEqual(h.clicks, ['2:48','3:48']);
+  assert.equal(h.runner.snapshot().counts.skipped, 2);
+});
+test('unresolved receipt from a refresh blocks automatic replay', async () => {
+  for (const status of ['unknown','processing']) {
+    const h = harness({history:{'1:48':{status}}}); await h.start().task;
+    assert.deepEqual(h.clicks, []); assert.equal(h.runner.snapshot().status, 'needsReview');
+  }
+});
+test('uncertain result stops without closing or repeating the write', async () => {
+  const h = harness({collect:async () => ({status:'unknown', message:'timeout'})}); await h.start().task;
+  assert.deepEqual(h.clicks, ['1:48']); assert.equal(h.history['1:48'].status, 'unknown');
+  assert.equal(h.runner.snapshot().status, 'needsReview');
+});
+test('explicit failure can continue and is never counted as success', async () => {
+  const h = harness({collect:async row => ({status:row.id==='1:48'?'failed':'success', message:'response'})}); await h.start().task;
+  assert.equal(h.runner.snapshot().counts.failed, 1); assert.equal(h.runner.snapshot().counts.success, 2);
+});
+test('stop during an in-flight item waits for its receipt then stops the next item', async () => {
+  let release;
+  const h = harness({collect:() => new Promise(resolve => {release=resolve;})});
+  const {task} = h.start(); while (!release) await new Promise(resolve => setImmediate(resolve));
+  assert.throws(() => h.start(), /尚未结束/);
+  h.runner.stop(); assert.equal(h.runner.snapshot().status, 'running');
+  release({status:'success',message:'done'}); await task;
+  assert.deepEqual(h.clicks, ['1:48']); assert.equal(h.runner.snapshot().status, 'stopped');
+  assert.equal(h.history['1:48'].status, 'success');
+});
+test('changed fingerprint and changed selection stop before any click', async () => {
+  for (const extra of [{fingerprint:'stale'}, {ids:['999:48']}, {ids:['1:48','1:48']}]) {
+    const h = harness(); await h.start(extra).task; assert.deepEqual(h.clicks, []); assert.equal(h.runner.snapshot().status, 'needsReview');
+  }
+});
+test('a filter change between products stops subsequent clicks', async () => {
+  const h = harness({changeAfterClose:true}); await h.start().task;
+  assert.deepEqual(h.clicks, ['1:48']); assert.equal(h.runner.snapshot().status, 'needsReview');
+});
+test('storage failure before dispatch prevents any website write', async () => {
+  const h = harness({saveError:'processing'}); await h.start().task;
+  assert.deepEqual(h.clicks, []); assert.equal(h.runner.snapshot().status, 'needsReview');
+});
+test('storage failure after dispatch leaves a pending receipt and stops', async () => {
+  const h = harness({saveError:'success'}); await h.start().task;
+  assert.deepEqual(h.clicks, ['1:48']); assert.equal(h.history['1:48'].status, 'processing');
+  assert.equal(h.runner.snapshot().status, 'needsReview');
+});
+test('invalid range is rejected without starting a worker', () => {
+  const h = harness(); for (const quantity of [0,100001,1.5,NaN]) assert.throws(() => h.start({quantity}), /1～100000/);
+  assert.equal(h.runner.busy(), false);
+});
+test('large jobs preserve totals and limit browser state to recent 500 rows', async () => {
+  const h = harness({pages:[Array.from({length:505}, (_,i)=>item(i+1))]}); await h.start().task;
+  const state=h.runner.snapshot(); assert.equal(state.counts.success,505); assert.equal(state.total,505); assert.equal(state.results.length,500);
+});
+test('custom quantity stops exactly at the requested successful count mid-page',async()=>{
+  const h=harness();await h.start({quantity:2}).task;assert.deepEqual(h.clicks,['1:48','2:48']);assert.equal(h.runner.snapshot().target,2);
+});
+test('historical skips do not consume quantity and the worker turns pages automatically',async()=>{
+  const h=harness({pages:[[item(1),item(2)],[item(3),item(4)],[item(5)]],history:{'1:48':{status:'success'},'2:48':{status:'success'}}});
+  await h.start({quantity:2}).task;assert.deepEqual(h.clicks,['3:48','4:48']);assert.equal(h.runner.snapshot().counts.skipped,2);assert.equal(h.runner.snapshot().page,2);
+});
+test('explicit failures do not consume the requested successful count',async()=>{
+  const h=harness({pages:[[item(1),item(2)],[item(3),item(4)]],collect:async row=>({status:row.id==='1:48'?'failed':'success',message:'result'})});
+  await h.start({quantity:2}).task;assert.deepEqual(h.clicks,['1:48','2:48','3:48']);assert.equal(h.runner.snapshot().counts.success,2);assert.equal(h.runner.snapshot().counts.failed,1);
+});
+test('reaching the final page reports a shortfall instead of claiming the target was met',async()=>{
+  const h=harness();await h.start({quantity:10}).task;assert.equal(h.runner.snapshot().status,'exhausted');assert.match(h.runner.snapshot().message,/3\/10/);
+});
+test('old site-specific receipts skip the same product on another site',async()=>{
+  const h=harness({pages:[[item(1)],[item(2)]],history:{'1:211':{status:'success',updatedAt:0}}});
+  await h.start({quantity:1}).task;assert.deepEqual(h.clicks,['2:48']);assert.equal(h.runner.snapshot().counts.skipped,1);
+});
+test('the same product on two sites is clicked at most once within a job',async()=>{
+  const h=harness({pages:[[item(1),{...item(1),id:'1:211',siteId:'211'},item(2)]]});
+  await h.start({quantity:2}).task;assert.deepEqual(h.clicks,['1:48','2:48']);assert.equal(h.runner.snapshot().counts.skipped,1);
+});
+test('an unresolved receipt from another site still blocks a second write',async()=>{
+  const h=harness({history:{'1:211':{status:'unknown'}}});await h.start({quantity:1}).task;assert.deepEqual(h.clicks,[]);assert.equal(h.runner.snapshot().status,'needsReview');
+});
+test('quantity search can pass 100 already-collected pages without a page-count cap',async()=>{
+  const pages=Array.from({length:105},(_,i)=>[item(i+1)]),history=Object.fromEntries(pages.slice(0,-1).map(([row])=>[row.id,{status:'success'}]));
+  const h=harness({pages,history});await h.start({quantity:1}).task;assert.deepEqual(h.clicks,['105:48']);assert.equal(h.runner.snapshot().counts.skipped,104);
+});
+
+function background() {
+  const data = {local:{},session:{}}, messages = [], handlers = {};
+  let sending;
+  const storage = area => ({get:async key=>({[key]:structuredClone(data[area][key])}),set:async value=>Object.assign(data[area],structuredClone(value))});
+  const chrome = {storage:{local:storage('local'),session:storage('session')}, runtime:{id:'helper',getURL:value=>'chrome-extension://helper/'+value,getManifest:()=>({version:'1.0.0'}),onMessage:{addListener:fn=>handlers.message=fn}},
+    windows:{update:async()=>{}},tabs:{get:async id=>({id,url:id===9?'https://evil.test/':'https://www.geekbi.com/data/goods/hot-sale'}),query:async()=>[],update:async()=>{},create:async()=>{},onRemoved:{addListener:fn=>handlers.removed=fn},sendMessage:async (id,msg)=>{messages.push(msg);if(sending)return sending(id,msg);return {ok:true,data:{status:'running',jobId:msg.options?.jobId}};}}};
+  vm.runInNewContext(fs.readFileSync(path.join(helper,'background.js'),'utf8'),{chrome,URL,crypto:require('node:crypto').webcrypto,console});
+  const host = {id:'helper',tab:{id:1,url:'http://127.0.0.1:8787/?page=collectionAutomation'}}, source = {id:'helper',tab:{id:2,url:'https://www.geekbi.com/data/goods/hot-sale'}};
+  const call = (action,extra={},sender=host) => new Promise(resolve=>handlers.message({scope:'geekbi-collection-v1',action,...extra},sender,resolve));
+  return {call,host,source,data,messages,handlers,setSending:fn=>sending=fn};
+}
+test('background accepts only the local control page and its own popup', async () => {
+  const h=background(); assert.equal((await h.call('hello')).ok,true);
+  assert.equal((await h.call('hello',{}, {id:'helper',tab:{id:3,url:'https://evil.test/'}})).ok,false);
+  assert.equal((await h.call('hello',{}, {id:'helper',tab:{id:3,url:'http://127.0.0.1.evil.test:8787/'}})).ok,false);
+  assert.equal(h.handlers.message({scope:'geekbi-collection-v1',action:'hello'},{id:'foreign'},()=>{}),undefined);
+});
+test('background rejects simultaneous starts and source tabs outside Geekbi', async () => {
+  const h=background(); const replies=await Promise.all([h.call('start',{tabId:2,options:{}}),h.call('start',{tabId:3,options:{}})]);
+  assert.equal(replies.filter(row=>row.ok).length,1); assert.equal(h.messages.length,1);
+  const b=background(); assert.equal((await b.call('start',{tabId:9,options:{}})).ok,false); assert.equal(b.data.session.lease,null);
+});
+test('terminal progress releases only its matching lease', async () => {
+  const h=background(); const first=await h.call('start',{tabId:2,options:{}});
+  assert.equal((await h.call('progress',{state:{jobId:'wrong',status:'completed'}},h.source)).ok,false);
+  assert.ok(h.data.session.lease);
+  assert.equal((await h.call('progress',{state:{jobId:first.data.jobId,status:'completed'}},h.source)).ok,true);
+  assert.equal(h.data.session.lease,null);
+});
+test('only a leased source tab can change receipts; unrelated writes are preserved', async () => {
+  const h=background(); await h.call('start',{tabId:2,options:{}});
+  const rows=await Promise.all([1,2].map(id=>h.call('historyPut',{id:id+':48',row:{id:id+':48',status:'success',updatedAt:id}},h.source)));
+  assert.ok(rows.every(row=>row.ok)); assert.equal(Object.keys(h.data.local['geekbi-collection-history-v1']).length,2);
+  assert.equal((await h.call('historyPut',{id:'3:48',row:{id:'3:48',status:'success'}},h.host)).ok,false);
+});
+test('reloading a source reports interruption and never restarts the job', async () => {
+  const h=background(); await h.call('start',{tabId:2,options:{}});
+  h.data.session['state:2']={jobId:h.data.session.lease.jobId,status:'running',results:[]};
+  h.setSending(async ()=>({ok:true,data:{status:'idle',jobId:''}}));
+  const state=await h.call('status',{tabId:2}); assert.equal(state.data.status,'needsReview'); assert.equal(h.data.session.lease,null);
+  assert.equal(h.messages.filter(row=>row.action==='start').length,1);
+});
+test('successful receipts are not evicted when history exceeds 10000 products',async()=>{
+  const h=background();h.data.local['geekbi-collection-history-v1']=Object.fromEntries(Array.from({length:10001},(_,i)=>[`${i+1}:48`,{id:`${i+1}:48`,status:'success',updatedAt:i}]));
+  await h.call('start',{tabId:2,options:{}});await h.call('historyPut',{id:'20000:48',row:{id:'20000:48',status:'success',updatedAt:99999}},h.source);
+  assert.equal(Object.keys(h.data.local['geekbi-collection-history-v1']).length,10002);assert.equal(h.data.local['geekbi-collection-history-v1']['1:48'].status,'success');
+});
+test('a source exhausted before its target releases the worker lease',async()=>{
+  const h=background();const first=await h.call('start',{tabId:2,options:{}});
+  await h.call('progress',{state:{jobId:first.data.jobId,status:'exhausted'}},h.source);assert.equal(h.data.session.lease,null);
+});
+
+function domAdapter({completeAfter=2, hiddenCaptcha=true, offscreenCaptcha=false, duplicates=false}={}) {
+  let now=0, ticks=0, clicked=0, saved=0, show=false, adapter, listener, starts=0;
+  const element=(value='')=>({textContent:value,getClientRects:()=>[{}],getBoundingClientRect:()=>({width:100,height:100,left:10,right:110,top:10,bottom:110}),getAttribute:()=>null});
+  const open=element('打开采集箱'), loading=element('正在读取商品数据，请稍后'), close=element();
+  const modal=element('正在采集 采集完成');
+  modal.querySelector=selector=>({'.arco-modal-title':element('一键上架'),'.loading-text':loading,'.open-collect-box-btn':ticks>=completeAfter?open:null,'.arco-modal-close-btn':close}[selector]||null);
+  const button=element('一键上架');button.isConnected=true;button.click=()=>{clicked++;show=true;};
+  const link={href:'https://www.geekbi.com/data/goods/detail?goodsId=100&siteId=48',textContent:'测试商品'};
+  const card=element();card.querySelector=()=>link;card.querySelectorAll=()=>[button];
+  const pager=element();pager.querySelector=selector=>selector==='.arco-pagination-item-active'?element('1'):null;
+  const captcha=element();if(hiddenCaptcha)captcha.getClientRects=()=>[];
+  if(offscreenCaptcha)captcha.getBoundingClientRect=()=>({width:218,height:276,left:0,right:218,top:-1000000,bottom:-999724});
+  const document={title:'极鲸云',querySelectorAll:selector=>{
+    if(selector==='.goods-card')return duplicates?[card,card]:[card];if(selector==='.arco-pagination')return[pager];
+    if(selector==='.arco-modal')return show?[modal]:[];return[captcha];
+  }};
+  const chrome={runtime:{id:'helper',onMessage:{addListener:fn=>listener=fn},sendMessage:async message=>({ok:true,data:message.action==='historyGet'?{'100:211':{status:'success'}}:true})}};
+  const FakeDate={now:()=>now};
+  vm.runInNewContext(fs.readFileSync(path.join(helper,'collector.js'),'utf8'),{chrome,document,innerWidth:1920,innerHeight:1080,location:{href:'https://www.geekbi.com/data/goods/hot-sale',pathname:'/data/goods/hot-sale',hash:''},URL,Date:FakeDate,getComputedStyle:()=>({visibility:'visible'}),setTimeout:fn=>{now+=350;ticks++;if(ticks>=completeAfter)loading.textContent='采集完成';queueMicrotask(fn);},console,GeekbiCollectionRunner:{indexHistory,productKey,createRunner:a=>{adapter=a;return{busy:()=>false,snapshot:()=>({status:'idle',results:[]}),start:()=>{starts++;return{state:{status:'running'},task:Promise.resolve()};}};}}});
+  return {adapter,stats:()=>({clicked,ticks,saved,starts}),beforeClick:async()=>{saved++;},call:(action,extra={})=>new Promise(resolve=>listener({scope:'geekbi-collection-v1',action,...extra},{id:'helper'},resolve))};
+}
+test('DOM adapter ignores static completion step and waits for actual receipt/button', async () => {
+  const h=domAdapter({completeAfter:4});const listing=await h.adapter.inspect();
+  const result=await h.adapter.collect(listing.items[0],h.beforeClick);
+  assert.equal(result.status,'success'); assert.equal(h.stats().ticks,4);assert.equal(h.stats().saved,1);assert.equal(h.stats().clicked,1);
+});
+test('DOM adapter timeout reports unknown after a single click', async () => {
+  const h=domAdapter({completeAfter:1000});const listing=await h.adapter.inspect();
+  const result=await h.adapter.collect(listing.items[0],h.beforeClick);assert.equal(result.status,'unknown');assert.equal(h.stats().clicked,1);
+});
+test('DOM adapter accepts a hidden captcha but blocks a visible captcha', async () => {
+  assert.equal((await domAdapter().adapter.inspect()).items.length,1);
+  await assert.rejects(domAdapter({hiddenCaptcha:false}).adapter.inspect(), /安全验证/);
+});
+test('DOM adapter rejects duplicated product identities before queueing', async () => {
+  await assert.rejects(domAdapter({duplicates:true}).adapter.inspect(), /重复商品/);
+});
+test('the pre-rendered captcha at top -1000000 does not block ordinary pages',async()=>{
+  assert.equal((await domAdapter({hiddenCaptcha:false,offscreenCaptcha:true}).adapter.inspect()).items.length,1);
+});
+test('current-state inspection has no page clicks and recognizes an old success on another site',async()=>{
+  const h=domAdapter();const reply=await h.call('inspect');assert.equal(reply.ok,true);assert.equal(reply.data.mode,'current');assert.equal(reply.data.items[0].alreadyCollected,true);assert.equal(h.stats().clicked,0);
+  const start=await h.call('start',{options:{mode:'current',quantity:1,ids:['100:48'],fingerprint:reply.data.fingerprint}});assert.equal(start.ok,true);assert.equal(h.stats().starts,1);
+});
+test('source refuses a start before reading and refuses a mismatched source mode',async()=>{
+  const h=domAdapter();assert.equal((await h.call('start',{options:{mode:'current'}})).ok,false);
+  const read=await h.call('inspect');assert.equal((await h.call('start',{options:{mode:'template',fingerprint:read.data.fingerprint}})).ok,false);assert.equal(h.stats().starts,0);
+});
