@@ -190,11 +190,14 @@ function domAdapter({completeAfter=2, hiddenCaptcha=true, offscreenCaptcha=false
   const button=element('一键上架');button.isConnected=true;button.click=()=>{clicked++;show=true;};
   const link={href:'https://www.geekbi.com/data/goods/detail?goodsId=100&siteId=48',textContent:'测试商品'};
   const card=element();card.querySelector=()=>link;card.querySelectorAll=()=>[button];
-  const pager=element();pager.querySelector=selector=>selector==='.arco-pagination-item-active'?element('1'):null;
+  let size=100;
+  const sizeControl=element();sizeControl.querySelector=()=>element(size+' 条/页');
+  const pager=element();pager.querySelector=selector=>selector==='.arco-pagination-item-active'?element('1'):selector==='.arco-pagination-options .arco-select'?sizeControl:null;
   const captcha=element();if(hiddenCaptcha)captcha.getClientRects=()=>[];
   if(offscreenCaptcha)captcha.getBoundingClientRect=()=>({width:218,height:276,left:0,right:218,top:-1000000,bottom:-999724});
   const document={title:'极鲸云',querySelectorAll:selector=>{
-    if(selector==='.goods-card')return duplicates?[card,card]:[card];if(selector==='.arco-pagination')return[pager];
+    if(selector==='.goods-card')return duplicates?[card,card]:[card];if(selector==='.arco-pagination' || selector==='.arco-table-pagination .arco-pagination')return[pager];
+    if(selector==='.arco-select-dropdown' || selector==='.arco-spin-loading')return[];
     if(selector==='.arco-modal')return show?[modal]:[];return[captcha];
   }};
   const chrome={runtime:{id:'helper',onMessage:{addListener:fn=>listener=fn},sendMessage:async message=>{
@@ -207,7 +210,7 @@ function domAdapter({completeAfter=2, hiddenCaptcha=true, offscreenCaptcha=false
   const context={chrome,document,window,crypto:require('node:crypto').webcrypto,innerWidth:1920,innerHeight:1080,location:{origin:'https://www.geekbi.com',href:'https://www.geekbi.com/data/goods/hot-sale',pathname:'/data/goods/hot-sale',hash:''},URL,Date:FakeDate,getComputedStyle:()=>({visibility:'visible'}),setTimeout:()=>{pageTimers++;throw Error('hidden page timer must not be used');},console,GeekbiCollectionRunner:{indexHistory,productKey,createRunner:a=>{adapter=a;return{busy:()=>false,snapshot:()=>({status:'idle',results:[]}),start:()=>{starts++;return{state:{status:'running'},task:Promise.resolve()};}};}}};
   vm.runInNewContext(fs.readFileSync(path.join(helper,'templates.js'),'utf8'),context);
   vm.runInNewContext(fs.readFileSync(path.join(helper,'collector.js'),'utf8'),context);
-  return {adapter,stats:()=>({clicked,ticks,saved,starts,closeClicks,pageTimers,now}),hide:()=>{show=false;},replace:()=>{document.querySelectorAll=selector=>selector==='.arco-modal'?[{...modal}]:[];},beforeClick:async()=>{saved++;},call:(action,extra={})=>new Promise(resolve=>listener({scope:'geekbi-collection-v1',action,...extra},{id:'helper'},resolve))};
+  return {adapter,setSize:value=>size=value,stats:()=>({clicked,ticks,saved,starts,closeClicks,pageTimers,now}),hide:()=>{show=false;},replace:()=>{document.querySelectorAll=selector=>selector==='.arco-modal'?[{...modal}]:[];},beforeClick:async()=>{saved++;},call:(action,extra={})=>new Promise(resolve=>listener({scope:'geekbi-collection-v1',action,...extra},{id:'helper'},resolve))};
 }
 test('DOM adapter ignores static completion step and waits for actual receipt/button', async () => {
   const h=domAdapter({completeAfter:4});const listing=await h.adapter.inspect();
@@ -266,8 +269,11 @@ test('background clock failure after dispatch stays unknown and is never replaye
 });
 test('missing hidden-animation component refuses start before any product dispatch',async()=>{
   const h=domAdapter({noClockAck:true});const read=await h.call('inspect');
-  const result=await h.call('start',{options:{mode:'current',quantity:1,ids:['100:48'],fingerprint:read.data.fingerprint}});
-  assert.equal(result.ok,false);assert.match(result.error,/后台采集组件未连接/);assert.equal(h.stats().starts,0);assert.equal(h.stats().clicked,0);
+  assert.equal(read.ok,false);assert.match(read.error,/后台采集组件未连接/);assert.equal(h.stats().starts,0);assert.equal(h.stats().clicked,0);
+});
+test('a manual page-size change after preparation invalidates the selection fingerprint',async()=>{
+  const h=domAdapter();const listing=await h.adapter.inspect();assert.equal(listing.pageSize,100);
+  h.setSize(20);await assert.rejects(h.adapter.guard(listing.fingerprint),/已变化/);assert.equal(h.stats().clicked,0);
 });
 test('confirmed success survives a close failure and is skipped by the next job',async()=>{
   const h=harness({closeError:true});await h.start().task;

@@ -113,7 +113,7 @@
     $('geekbiStop').disabled = !connected || state?.status !== 'running' || working;
     $('geekbiSelectAll').disabled = running || !listing;
     $('geekbiSelection').textContent = listing ? `第 ${listing.page} 页 · 已选 ${selected.size} / ${listing.items.length} 件` : '等待读取商品';
-    $('geekbiQuantityHint').textContent = '按新增成功件数计，已采集商品自动跳过；不足时在后台继续翻页。';
+    $('geekbiQuantityHint').textContent = '读取前自动设置 100 条/页；按新增成功件数计，已采集商品自动跳过，不足时自动翻页。';
   }
   function render() {
     const rows = $('geekbiRows'); rows.replaceChildren();
@@ -195,7 +195,7 @@
     try {
       const templateName=$('geekbiTemplate').value;
       if(mode==='template' && !templateName)throw Error('请选择搜索模板');
-      message(mode==='current'?'正在读取当前页面，保留现有筛选、排序和页码…':`正在应用“${templateName}”并等待商品列表…`);
+      message(mode==='current'?'正在设置 100 条/页，保留现有筛选和排序并读取列表…':`正在应用“${templateName}”并等待商品列表…`);
       const result = await request(mode==='current'?'inspect':'applyTemplate', {tabId:id,templateName}); if (current !== revision || id !== tabId()) return;
       listing = {...result,mode}; state = result.state; selected.clear(); for (const item of result.items) selected.add(item.id); $('geekbiSelectAll').checked = true;
       message(mode==='current'?`已按当前状态读取第 ${result.page} 页，共 ${result.items.length} 件；沿用现有筛选和排序。`:`已选用“${templateName}”模板，读取第 ${result.page} 页，共 ${result.items.length} 件。确认范围后开始批量采集。`);

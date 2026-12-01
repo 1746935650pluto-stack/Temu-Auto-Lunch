@@ -68,11 +68,12 @@
     }
     const items = [...found.values()];
     if (!items.length) throw Error('当前页面没有可采集商品，请先在极鲸云完成筛选并等待列表加载');
-    const pager = [...document.querySelectorAll('.arco-pagination')].find(visible);
+    const pager = listingTools.pager();
     const page = Number(text(pager?.querySelector('.arco-pagination-item-active'))) || 1;
+    const pageSize=listingTools.pageSize();
     const templateName = text([...document.querySelectorAll('button')].find(el => el.querySelector?.('.arco-icon-bookmark')));
-    const fingerprint = JSON.stringify([location.href, page, templateName, items.map(item => item.id)]);
-    return {items, page, fingerprint, url: location.href, title: document.title};
+    const fingerprint = JSON.stringify([location.href, page, pageSize, templateName, items.map(item => item.id)]);
+    return {items, page, pageSize, fingerprint, url: location.href, title: document.title};
   }
   async function collect(item, beforeClick) {
     blockers();
@@ -131,7 +132,7 @@
       settledModal=null;
     },
     nextPage: async previous => {
-      const pager = [...document.querySelectorAll('.arco-pagination')].find(visible);
+      const pager = listingTools.pager();
       const next = pager?.querySelector('.arco-pagination-item-next');
       if (!next || next.classList.contains('arco-pagination-item-disabled') || next.getAttribute('aria-disabled') === 'true') return null;
       next.click();
@@ -141,6 +142,7 @@
         await wait(400); blockers();
         let listing;
         try { listing = readListing(); } catch { continue; }
+        if (listing.pageSize!==100) throw Error('网站每页条数已变化，请重新读取后再开始');
         if (listing.page !== previous.page + 1 || listing.fingerprint === previous.fingerprint || listing.items.map(x => x.id).join('|') === previous.items.map(x => x.id).join('|')) continue;
         count = stable === listing.fingerprint ? count + 1 : 1; stable = listing.fingerprint;
         if (count >= 3) return listing;
@@ -148,6 +150,7 @@
       throw Error('翻页后商品列表未稳定，已停止');
     },
   };
+  const listingTools=globalThis.GeekbiListingTools.createTools({visible,text,wait,blockers,readListing});
   const runner = GeekbiCollectionRunner.createRunner(adapter);
   async function withReceipts(listing) {
     const history=GeekbiCollectionRunner.indexHistory(await rpc('historyGet'));
@@ -169,7 +172,8 @@
         releaseClock=await retainPageClock();
         if (action === 'templates') return await templates.list();
         appliedTemplate = ''; preparedMode=''; preparedFingerprint='';
-        const result = await templates.apply(name); appliedTemplate = name; preparedMode='template'; preparedFingerprint=result.fingerprint;
+        await templates.apply(name);
+        const result = {...await listingTools.ensureHundred(),templateName:name}; appliedTemplate = name; preparedMode='template'; preparedFingerprint=result.fingerprint;
         return {...await withReceipts(result),mode:'template',state:runner.snapshot()};
       } finally { releaseClock?.();templateBusy = false;templateTask=null;templateAction=''; }
     })();
@@ -182,10 +186,15 @@
         case 'templates': return useTemplates('templates');
         case 'applyTemplate': return useTemplates('applyTemplate',message.templateName);
         case 'inspect': {
-          if(runner.busy() || templateBusy)throw Error('请先等待当前采集或模板操作结束');
-          const result=await withReceipts(await adapter.inspect());
-          preparedMode='current';preparedFingerprint=result.fingerprint;
-          return {...result,mode:'current',state:runner.snapshot()};
+          if(runner.busy() || templateBusy || collectionModal())throw Error('请先等待当前采集或模板操作结束并关闭采集窗口');
+          templateBusy=true;preparedMode='';preparedFingerprint='';
+          let releaseClock;
+          try {
+            releaseClock=await retainPageClock();
+            const result=await withReceipts(await listingTools.ensureHundred());
+            preparedMode='current';preparedFingerprint=result.fingerprint;
+            return {...result,mode:'current',state:runner.snapshot()};
+          } finally {releaseClock?.();templateBusy=false;}
         }
         case 'status': return runner.snapshot();
         case 'start': {

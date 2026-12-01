@@ -92,3 +92,43 @@ test('a frame queued while visible is serviced when the running tab becomes hidd
   const h=frameClock(false);let calls=0;h.control(true);h.window.requestAnimationFrame(()=>calls++);
   h.document.hidden=true;h.visibility();h.pulse();assert.equal(calls,1);
 });
+
+function pageSizing({initial=20,delay=2400,single=false,missing=false,disabledOption=false,neverLoads=false,unrelatedMenu=false}={}) {
+  let now=0,size=initial,shown=unrelatedMenu,switchedAt=Infinity,opens=0,choices=0,dismissals=0;
+  const el=(value='')=>({textContent:value,getClientRects:()=>[{}],getAttribute:()=>null,classList:{contains:()=>false}});
+  const oldItems=Array.from({length:single?12:initial},(_,i)=>({id:String(i+1)}));
+  const currentItems=()=>now<switchedAt+delay || neverLoads?oldItems:Array.from({length:single?12:100},(_,i)=>({id:String(i+1)}));
+  const control=el();control.querySelector=()=>el(size+' 条/页');control.click=()=>{shown=true;opens++;};
+  const page=el();page.querySelector=selector=>selector==='.arco-pagination-options .arco-select'?control:selector==='.arco-pagination-item-active'?el('6'):{...el(),classList:{contains:()=>single}};
+  const option=el('100 条/页');option.classList.contains=()=>disabledOption;option.click=()=>{choices++;size=100;shown=false;switchedAt=now;};
+  const menu=el();menu.querySelectorAll=()=>missing?[]:[option];
+  const document={body:{dispatchEvent:()=>{shown=false;dismissals++;}},querySelectorAll:selector=>selector==='.arco-table-pagination .arco-pagination'?[page]:selector==='.arco-select-dropdown'?(shown?[menu]:[]):[]};
+  const context={document,Date:{now:()=>now},MouseEvent:class{}};vm.runInNewContext(source,context);
+  const listing=()=>({items:currentItems(),page:6,pageSize:size,fingerprint:JSON.stringify([size,currentItems().map(x=>x.id)]),filters:'unchanged'});
+  const tools=context.GeekbiListingTools.createTools({visible:()=>true,text:e=>e?.textContent||'',wait:async ms=>{now+=ms;},blockers:()=>{},readListing:listing});
+  return {tools,stats:()=>({now,size,opens,choices,dismissals})};
+}
+test('20 and 50 rows change to 100 and wait for the actual replacement list',async()=>{
+  for(const initial of [20,50]){
+    const h=pageSizing({initial,delay:5000});const result=await h.tools.ensureHundred();
+    assert.equal(result.items.length,100);assert.equal(result.pageSize,100);assert.ok(h.stats().now>=5800);assert.equal(h.stats().choices,1);
+  }
+});
+test('an existing 100-row setting preserves its page and filters without another selection',async()=>{
+  const h=pageSizing({initial:100});const result=await h.tools.ensureHundred();
+  assert.equal(result.page,6);assert.equal(result.filters,'unchanged');assert.equal(h.stats().opens,0);assert.equal(h.stats().choices,0);
+});
+test('a single page with fewer than 100 products is valid with a 100-row setting',async()=>{
+  const h=pageSizing({single:true});const result=await h.tools.ensureHundred();assert.equal(result.items.length,12);assert.equal(result.pageSize,100);
+});
+test('missing or disabled 100-row option stops before returning a collectable listing',async()=>{
+  for(const options of [{missing:true},{disabledOption:true}]){
+    const h=pageSizing(options);await assert.rejects(h.tools.ensureHundred(),/100 条/);assert.equal(h.stats().choices,0);
+  }
+});
+test('a changed label with the old data still present times out without collecting it',async()=>{
+  const h=pageSizing({neverLoads:true});await assert.rejects(h.tools.ensureHundred(),/商品列表未稳定/);assert.equal(h.stats().choices,1);
+});
+test('an old dropdown is dismissed before opening the product page-size menu',async()=>{
+  const h=pageSizing({unrelatedMenu:true});await h.tools.ensureHundred();assert.equal(h.stats().dismissals,1);assert.equal(h.stats().choices,1);
+});

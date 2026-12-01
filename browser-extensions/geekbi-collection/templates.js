@@ -42,6 +42,57 @@
     }, {wait, timeout:30000, error:label+'未关闭，已保留采集记录并停止后续商品'});
   }
   globalThis.GeekbiModalTools = {until, closeModal};
+  function createListingTools({visible,text,wait,blockers,readListing}) {
+    const pager=() => {
+      const matches=[...document.querySelectorAll('.arco-table-pagination .arco-pagination')].filter(visible);
+      if (matches.length!==1) throw Error('无法唯一确认商品分页控件，请等待列表加载后重试');
+      return matches[0];
+    };
+    const sizeControl=() => pager().querySelector('.arco-pagination-options .arco-select');
+    const pageSize=() => Number(text(sizeControl()?.querySelector('.arco-select-view-value')).match(/^(\d+)\s*条\s*\/\s*页$/)?.[1]) || 0;
+    const disabled=el => !el || el.classList.contains('arco-pagination-item-disabled') || el.getAttribute('aria-disabled')==='true';
+    const menus=() => [...document.querySelectorAll('.arco-select-dropdown')].filter(visible);
+    return {pager,pageSize,async ensureHundred() {
+      blockers();
+      const changed=pageSize()!==100;
+      let before;
+      try {before=readListing();} catch { /* A loading list is checked below. */ }
+      const beforeSingle=disabled(pager().querySelector('.arco-pagination-item-previous')) && disabled(pager().querySelector('.arco-pagination-item-next'));
+      if (changed) {
+        if (menus().length) {
+          document.body.dispatchEvent(new MouseEvent('mousedown',{bubbles:true}));
+          await until(()=>!menus().length,{wait,timeout:5000,error:'请先关闭网站其他下拉菜单，再重新读取'});
+        }
+        const control=sizeControl();
+        if (!visible(control) || control.getAttribute('aria-disabled')==='true') throw Error('每页条数控件不可用');
+        control.click();
+        const option=await until(()=>{
+          blockers();
+          const open=menus(); if (open.length>1) throw Error('存在多个下拉菜单，未修改每页条数');
+          const options=[...(open[0]?.querySelectorAll('.arco-select-option') || [])].filter(el=>visible(el) && /^100\s*条\s*\/\s*页$/.test(text(el)));
+          if (options.length>1) throw Error('每页 100 条选项不唯一');
+          if (options[0]?.classList.contains('arco-select-option-disabled') || options[0]?.getAttribute('aria-disabled')==='true') throw Error('每页 100 条选项不可用');
+          return options[0];
+        },{wait,timeout:5000,error:'找不到每页 100 条选项，未开始采集'});
+        option.click();
+      }
+      const earliest=Date.now()+(changed?1000:0);
+      let fingerprint='',stable=0,lastCheck=-Infinity;
+      return until(()=>{
+        blockers();
+        if (pageSize()!==100 || menus().length || [...document.querySelectorAll('.arco-spin-loading')].some(visible)) {stable=0;return false;}
+        let listing;try{listing=readListing();}catch{stable=0;return false;}
+        // Changing 20/50 to 100 may update the label before the response arrives.
+        const unchanged=before && listing.items.map(x=>x.id).join('|')===before.items.map(x=>x.id).join('|');
+        if (Date.now()<earliest || (changed && unchanged && !beforeSingle)) {stable=0;return false;}
+        if (Date.now()-lastCheck<400) return false;
+        lastCheck=Date.now();
+        stable=fingerprint===listing.fingerprint?stable+1:1;fingerprint=listing.fingerprint;
+        return stable>=3?listing:false;
+      },{wait,interval:400,timeout:30000,error:'每页 100 条设置或商品列表未稳定，未开始采集'});
+    }};
+  }
+  globalThis.GeekbiListingTools={createTools:createListingTools};
   function createTools({visible, text, wait, blockers, readListing}) {
     const modal = () => [...document.querySelectorAll('.arco-modal')].find(el => visible(el) && text(el.querySelector('.arco-modal-title')) === '搜索模板设置');
     const button = () => [...document.querySelectorAll('button')].find(el => visible(el) && el.querySelector('.arco-icon-bookmark'));
