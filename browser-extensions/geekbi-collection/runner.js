@@ -65,7 +65,7 @@
               await emit({});continue;
             }
             if(hasDispatched) {
-              const delaySeconds=options.intervalSeconds+Math.floor(random()*6);
+              const delaySeconds=options.intervalSeconds+Math.floor(random()*4);
               for(let remaining=delaySeconds*1000;remaining>0 && !stopping;) {
                 await emit({intervalDelaySeconds:delaySeconds,intervalRemainingSeconds:Math.ceil(remaining/1000),message:`随机间隔 ${delaySeconds} 秒：${Math.ceil(remaining/1000)} 秒后处理下一件 · 新增 ${state.counts.success}/${options.quantity} 件`});
                 if(stopping)break;
@@ -126,7 +126,7 @@
         options={...options,intervalSeconds:options.intervalSeconds??0};
         if(!Number.isInteger(options.intervalSeconds) || options.intervalSeconds<0 || options.intervalSeconds>3600)throw Error('采集间隔须为 0～3600 秒的整数');
         active = true; stopping = false;
-        state = {status:'running',jobId:options.jobId,target:options.quantity,intervalSeconds:options.intervalSeconds,intervalMaxSeconds:options.intervalSeconds+5,intervalDelaySeconds:0,intervalRemainingSeconds:0,results:[],counts:emptyCounts(),total:0,page:0,message:'正在核对商品列表'};
+        state = {status:'running',jobId:options.jobId,target:options.quantity,intervalSeconds:options.intervalSeconds,intervalMaxSeconds:options.intervalSeconds+3,intervalDelaySeconds:0,intervalRemainingSeconds:0,results:[],counts:emptyCounts(),total:0,page:0,message:'正在核对商品列表'};
         const task = run(options);
         return {state: snapshot(), task};
       },

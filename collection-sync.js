@@ -120,8 +120,8 @@
     $('geekbiSelectAll').disabled = running || !listing;
     $('geekbiSelection').textContent = listing ? `第 ${listing.page} 页 · 已选 ${selected.size} / ${listing.items.length} 件` : '等待读取商品';
     const intervalValue=$('geekbiInterval').value;
-    $('geekbiIntervalRange').textContent=validInterval(intervalValue)?`随机间隔 ${Number(intervalValue)}～${Number(intervalValue)+5} 秒`:'间隔 X（秒）';
-    $('geekbiQuantityHint').textContent = '读取前自动设置 100 条/页；按新增成功件数计，已采集商品自动跳过，不足时自动翻页。填写间隔 X，每件处理结束后从 X～X+5 秒随机等待；填 0 为 0～5 秒。';
+    $('geekbiIntervalRange').textContent=validInterval(intervalValue)?`随机间隔 ${Number(intervalValue)}～${Number(intervalValue)+3} 秒`:'间隔 X（秒）';
+    $('geekbiQuantityHint').textContent = '读取前自动设置 100 条/页；按新增成功件数计，已采集商品自动跳过，不足时自动翻页。填写间隔 X，每件处理结束后从 X～X+3 秒随机等待；填 0 为 0～3 秒。';
   }
   function render() {
     const rows = $('geekbiRows'); rows.replaceChildren();
@@ -165,7 +165,7 @@
       const hello = await request('hello');
       if (current !== revision) return;
       if (/^1\.0\.[0123]$/.test(hello.version)) throw Error('请重新加载新版采集助手，再刷新极鲸云和控制台，以启用当前状态采集');
-      supportsInterval=hello.capabilities?.randomCollectionInterval===true;
+      supportsInterval=hello.capabilities?.randomCollectionInterval===true && hello.capabilities?.collectionIntervalSpreadSeconds===3;
       connected = true; $('geekbiConnection').textContent = `扩展已连接 v${hello.version}`+(supportsInterval?'':' · 请重新加载采集助手并刷新极鲸云，以启用随机间隔'); $('geekbiInstall').hidden = true;
       const tabs = await request('tabs'); if (current !== revision) return;
       const select = $('geekbiSource'); select.replaceChildren();

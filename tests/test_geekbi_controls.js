@@ -19,7 +19,7 @@ function setup(storage=new Map()) {
     queueMicrotask(()=>{
       if(send)return send(message,reply);
       let data;
-      if(message.action==='hello')data={version:'1.0.12',capabilities:{collectionInterval:true,randomCollectionInterval:true}};
+      if(message.action==='hello')data={version:'1.0.13',capabilities:{collectionInterval:true,randomCollectionInterval:true,collectionIntervalSpreadSeconds:3}};
       else if(message.action==='tabs')data=[{id:2,title:'极鲸云商品',url:'https://www.geekbi.com/data/goods/hot-sale'}];
       else if(message.action==='templates')data=[{name:'通用',common:true}];
       else if(message.action==='applyTemplate')data={...listing,state,templateName:message.templateName};
@@ -133,16 +133,16 @@ test('invalid interval is rejected without a start and corrupt preferences use t
   assert.equal(h.requests.some(x=>x.action==='start'),false);
 });
 
-test('a fixed-interval helper cannot silently ignore the new random range',async()=>{
-  const h=setup();h.setSend((request,reply)=>{const data=request.action==='hello'?{version:'1.0.11',capabilities:{collectionInterval:true}}:request.action==='tabs'?[{id:2}]:request.action==='templates'?[]:request.action==='inspect'?{...h.listing,state:{status:'idle'}}:{status:'idle'};reply(request,{ok:true,data});});
+test('a wider-range helper cannot silently run the old X+5 interval',async()=>{
+  const h=setup();h.setSend((request,reply)=>{const data=request.action==='hello'?{version:'1.0.12',capabilities:{collectionInterval:true,randomCollectionInterval:true,collectionIntervalSpreadSeconds:5}}:request.action==='tabs'?[{id:2}]:request.action==='templates'?[]:request.action==='inspect'?{...h.listing,state:{status:'idle'}}:{status:'idle'};reply(request,{ok:true,data});});
   await h.window.geekbiCollection.open();await h.$('geekbiReadCurrent').dispatch('click');await h.$('geekbiStart').dispatch('click');
   assert.equal(h.$('geekbiStart').disabled,true);assert.equal(h.requests.some(x=>x.action==='start'),false);assert.match(h.$('geekbiConnection').textContent,/重新加载/);
 });
 
 test('random range reflects saved X and updates while typing without changing X or selection',async()=>{
-  const h=setup(new Map([['geekbi-collection-interval-seconds','2']]));assert.equal(h.$('geekbiIntervalRange').textContent,'随机间隔 2～7 秒');
+  const h=setup(new Map([['geekbi-collection-interval-seconds','2']]));assert.equal(h.$('geekbiIntervalRange').textContent,'随机间隔 2～5 秒');
   await h.window.geekbiCollection.open();await h.$('geekbiReadCurrent').dispatch('click');
-  h.$('geekbiInterval').value='0';await h.$('geekbiInterval').dispatch('input');assert.equal(h.$('geekbiIntervalRange').textContent,'随机间隔 0～5 秒');
-  h.$('geekbiInterval').value='3600';await h.$('geekbiInterval').dispatch('input');assert.equal(h.$('geekbiIntervalRange').textContent,'随机间隔 3600～3605 秒');
+  h.$('geekbiInterval').value='0';await h.$('geekbiInterval').dispatch('input');assert.equal(h.$('geekbiIntervalRange').textContent,'随机间隔 0～3 秒');
+  h.$('geekbiInterval').value='3600';await h.$('geekbiInterval').dispatch('input');assert.equal(h.$('geekbiIntervalRange').textContent,'随机间隔 3600～3603 秒');
   await h.$('geekbiStart').dispatch('click');const request=h.requests.find(x=>x.action==='start');assert.equal(request.options.intervalSeconds,3600);assert.deepEqual(Array.from(request.options.ids),['1:48','2:48']);
 });

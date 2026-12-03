@@ -70,7 +70,7 @@ async function handle(message, sender) {
     writes = write; return write;
   }
   if (!isHost && !isPopup) throw Error('该页面不能控制采集');
-  if (message.action === 'hello') return {version: chrome.runtime.getManifest().version,capabilities:{collectionInterval:true,randomCollectionInterval:true,automaticVerificationResume:true}};
+  if (message.action === 'hello') return {version: chrome.runtime.getManifest().version,capabilities:{collectionInterval:true,randomCollectionInterval:true,collectionIntervalSpreadSeconds:3,automaticVerificationResume:true}};
   if (message.action === 'tabs') return (await chrome.tabs.query({url: ['https://www.geekbi.com/data/*', 'https://geekbi.com/data/*']})).map(({id, title, url}) => ({id, title, url}));
   if (message.action === 'inspect') return send(message.tabId, 'inspect');
   if (['templates','applyTemplate'].includes(message.action)) {

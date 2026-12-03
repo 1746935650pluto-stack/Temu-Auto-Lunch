@@ -342,27 +342,27 @@ test('zero base with a zero sample and a one-product target never create an extr
   }
 });
 
-test('each interval samples a fresh integer between X and X+5 inclusive',async()=>{
-  const samples=[0,0.17,0.34,0.5,0.67,0.999999],waits=[];let draws=0;
-  const h=harness({pages:[Array.from({length:7},(_,i)=>item(i+1))],random:()=>samples[draws++],wait:async ms=>waits.push(ms)});
-  await h.start({quantity:7,intervalSeconds:2}).task;
+test('each interval samples a fresh integer between X and X+3 inclusive',async()=>{
+  const samples=[0,0.25,0.5,0.999999],waits=[];let draws=0;
+  const h=harness({pages:[Array.from({length:5},(_,i)=>item(i+1))],random:()=>samples[draws++],wait:async ms=>waits.push(ms)});
+  await h.start({quantity:5,intervalSeconds:2}).task;
   const intervals=h.snapshots.filter(x=>x.intervalRemainingSeconds>0 && x.intervalRemainingSeconds===x.intervalDelaySeconds).map(x=>x.intervalDelaySeconds);
-  assert.deepEqual(intervals,[2,3,4,5,6,7]);assert.equal(draws,6);assert.equal(waits.reduce((a,b)=>a+b,0),27000);
-  assert.equal(h.runner.snapshot().intervalMaxSeconds,7);assert.equal(h.runner.snapshot().counts.success,7);
+  assert.deepEqual(intervals,[2,3,4,5]);assert.equal(draws,4);assert.equal(waits.reduce((a,b)=>a+b,0),14000);
+  assert.equal(h.runner.snapshot().intervalMaxSeconds,5);assert.equal(h.runner.snapshot().counts.success,5);
 });
 
-test('zero base still randomizes up to five seconds and maximum base allows X+5',async()=>{
+test('zero base still randomizes up to three seconds and maximum base allows X+3',async()=>{
   for(const intervalSeconds of [0,3600]) {
     const waits=[],h=harness({random:()=>0.999999,wait:async ms=>waits.push(ms)});
     await h.start({quantity:2,intervalSeconds}).task;
-    assert.equal(waits.reduce((a,b)=>a+b,0),(intervalSeconds+5)*1000);assert.equal(h.runner.snapshot().intervalDelaySeconds,intervalSeconds+5);
+    assert.equal(waits.reduce((a,b)=>a+b,0),(intervalSeconds+3)*1000);assert.equal(h.runner.snapshot().intervalDelaySeconds,intervalSeconds+3);
   }
 });
 
 test('history skips do not draw a random interval and the next new page draws only once',async()=>{
   let draws=0;const waits=[],h=harness({pages:[[item(1),item(2)],[item(3),item(4)]],history:{'2:48':{status:'success'},'3:48':{status:'unknown'}},random:()=>{draws++;return 0.5;},wait:async ms=>waits.push(ms)});
   await h.start({quantity:2,intervalSeconds:2}).task;
-  assert.deepEqual(h.clicks,['1:48','4:48']);assert.equal(draws,1);assert.equal(waits.reduce((a,b)=>a+b,0),5000);
+  assert.deepEqual(h.clicks,['1:48','4:48']);assert.equal(draws,1);assert.equal(waits.reduce((a,b)=>a+b,0),4000);
 });
 
 test('stopping during the interval does not dispatch or record the next product',async()=>{
