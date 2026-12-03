@@ -119,7 +119,9 @@
     $('geekbiResumeVerification').disabled=!connected || working;
     $('geekbiSelectAll').disabled = running || !listing;
     $('geekbiSelection').textContent = listing ? `第 ${listing.page} 页 · 已选 ${selected.size} / ${listing.items.length} 件` : '等待读取商品';
-    $('geekbiQuantityHint').textContent = '读取前自动设置 100 条/页；按新增成功件数计，已采集商品自动跳过，不足时自动翻页。间隔用于上一件处理结束到下一件开始，0 秒表示不额外等待。';
+    const intervalValue=$('geekbiInterval').value;
+    $('geekbiIntervalRange').textContent=validInterval(intervalValue)?`随机间隔 ${Number(intervalValue)}～${Number(intervalValue)+5} 秒`:'间隔 X（秒）';
+    $('geekbiQuantityHint').textContent = '读取前自动设置 100 条/页；按新增成功件数计，已采集商品自动跳过，不足时自动翻页。填写间隔 X，每件处理结束后从 X～X+5 秒随机等待；填 0 为 0～5 秒。';
   }
   function render() {
     const rows = $('geekbiRows'); rows.replaceChildren();
@@ -163,8 +165,8 @@
       const hello = await request('hello');
       if (current !== revision) return;
       if (/^1\.0\.[0123]$/.test(hello.version)) throw Error('请重新加载新版采集助手，再刷新极鲸云和控制台，以启用当前状态采集');
-      supportsInterval=hello.capabilities?.collectionInterval===true;
-      connected = true; $('geekbiConnection').textContent = `扩展已连接 v${hello.version}`+(supportsInterval?'':' · 请重新加载采集助手并刷新极鲸云，以启用采集间隔'); $('geekbiInstall').hidden = true;
+      supportsInterval=hello.capabilities?.randomCollectionInterval===true;
+      connected = true; $('geekbiConnection').textContent = `扩展已连接 v${hello.version}`+(supportsInterval?'':' · 请重新加载采集助手并刷新极鲸云，以启用随机间隔'); $('geekbiInstall').hidden = true;
       const tabs = await request('tabs'); if (current !== revision) return;
       const select = $('geekbiSource'); select.replaceChildren();
       const empty = document.createElement('option'); empty.value = ''; empty.textContent = tabs.length ? '请选择极鲸云标签页' : '请先在 Chrome 打开极鲸云商品列表'; select.append(empty);
@@ -212,7 +214,9 @@
   $('geekbiRead').addEventListener('click',()=>readSource('template'));
   $('geekbiReadCurrent').addEventListener('click',()=>readSource('current'));
   $('geekbiQuantity').addEventListener('change', controls);
+  $('geekbiInterval').addEventListener('input',controls);
   $('geekbiInterval').addEventListener('change',()=>{
+    controls();
     const value=$('geekbiInterval').value;
     if(!validInterval(value)){message('采集间隔须为 0～3600 秒的整数');return;}
     try{window.localStorage?.setItem(intervalKey,String(Number(value)));}catch{}
@@ -220,7 +224,7 @@
   $('geekbiSelectAll').addEventListener('change', event => { selected.clear(); if (event.target.checked && listing) for (const item of listing.items) selected.add(item.id); render(); });
   $('geekbiStart').addEventListener('click', async () => {
     if (busy() || !listing) return;
-    if(!supportsInterval){message('请重新加载采集助手并刷新极鲸云及控制台，以启用采集间隔');return;}
+    if(!supportsInterval){message('请重新加载采集助手并刷新极鲸云及控制台，以启用随机间隔');return;}
     const quantity = Number($('geekbiQuantity').value);
     if (!Number.isInteger(quantity) || quantity < 1 || quantity > 100000) { message('采集数量须为 1～100000 的整数'); return; }
     const intervalValue=$('geekbiInterval').value;

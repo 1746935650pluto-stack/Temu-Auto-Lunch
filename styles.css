@@ -1118,7 +1118,7 @@ body:has(#collectionAutomation.active) .collection-context-bar { display:none; }
 .geekbi-connection { margin-bottom:10px; }
 .geekbi-connection strong { color:var(--blue); margin-right:auto; font-size:13px; }
 .geekbi-connection .button,.geekbi-progress .button { padding:7px 10px; min-height:32px; font-size:12px; }
-.geekbi-controls { display:grid; grid-template-columns:minmax(220px,1.4fr) minmax(150px,1fr) auto auto 100px 100px auto auto auto; align-items:end; gap:8px; }
+.geekbi-controls { display:grid; grid-template-columns:minmax(220px,1.4fr) minmax(150px,1fr) auto auto 100px 140px auto auto auto; align-items:end; gap:8px; }
 .geekbi-controls label { display:grid; gap:5px; font-size:12px; font-weight:500; min-width:0; width:auto; }
 .geekbi-controls select,.geekbi-controls input { min-height:38px; width:100%; min-width:0; padding:8px; border:1px solid var(--line); border-radius:7px; background:#fff; }
 .geekbi-controls .button { min-height:38px; padding:8px 12px; font-size:13px; }

@@ -12,6 +12,7 @@ function harness(options = {}) {
   const history = structuredClone(options.history || {}), clicks = [], snapshots = [], saves = [];
   const listing = () => ({items:pages[page], page:page + 1, fingerprint:'page-' + page});
   const adapter = {
+    random:options.random || (()=>0),
     wait:async ms=>{await options.wait?.(ms);},
     history: async () => history,
     save: async (id, row) => { saves.push(row.status); if (options.saveError === row.status) throw Error('storage unavailable'); history[id] = row; },
@@ -335,10 +336,33 @@ test('custom interval waits only between actual writes, including across pages a
   assert.equal(h.runner.snapshot().intervalSeconds,3);assert.equal(h.runner.snapshot().counts.skipped,1);assert.equal(h.runner.snapshot().status,'completed');
 });
 
-test('zero interval and a one-product target never create an extra wait',async()=>{
+test('zero base with a zero sample and a one-product target never create an extra wait',async()=>{
   for(const options of [{quantity:3,intervalSeconds:0},{quantity:1,intervalSeconds:3600}]) {
     const waits=[],h=harness({wait:async ms=>waits.push(ms)});await h.start(options).task;assert.deepEqual(waits,[]);
   }
+});
+
+test('each interval samples a fresh integer between X and X+5 inclusive',async()=>{
+  const samples=[0,0.17,0.34,0.5,0.67,0.999999],waits=[];let draws=0;
+  const h=harness({pages:[Array.from({length:7},(_,i)=>item(i+1))],random:()=>samples[draws++],wait:async ms=>waits.push(ms)});
+  await h.start({quantity:7,intervalSeconds:2}).task;
+  const intervals=h.snapshots.filter(x=>x.intervalRemainingSeconds>0 && x.intervalRemainingSeconds===x.intervalDelaySeconds).map(x=>x.intervalDelaySeconds);
+  assert.deepEqual(intervals,[2,3,4,5,6,7]);assert.equal(draws,6);assert.equal(waits.reduce((a,b)=>a+b,0),27000);
+  assert.equal(h.runner.snapshot().intervalMaxSeconds,7);assert.equal(h.runner.snapshot().counts.success,7);
+});
+
+test('zero base still randomizes up to five seconds and maximum base allows X+5',async()=>{
+  for(const intervalSeconds of [0,3600]) {
+    const waits=[],h=harness({random:()=>0.999999,wait:async ms=>waits.push(ms)});
+    await h.start({quantity:2,intervalSeconds}).task;
+    assert.equal(waits.reduce((a,b)=>a+b,0),(intervalSeconds+5)*1000);assert.equal(h.runner.snapshot().intervalDelaySeconds,intervalSeconds+5);
+  }
+});
+
+test('history skips do not draw a random interval and the next new page draws only once',async()=>{
+  let draws=0;const waits=[],h=harness({pages:[[item(1),item(2)],[item(3),item(4)]],history:{'2:48':{status:'success'},'3:48':{status:'unknown'}},random:()=>{draws++;return 0.5;},wait:async ms=>waits.push(ms)});
+  await h.start({quantity:2,intervalSeconds:2}).task;
+  assert.deepEqual(h.clicks,['1:48','4:48']);assert.equal(draws,1);assert.equal(waits.reduce((a,b)=>a+b,0),5000);
 });
 
 test('stopping during the interval does not dispatch or record the next product',async()=>{
