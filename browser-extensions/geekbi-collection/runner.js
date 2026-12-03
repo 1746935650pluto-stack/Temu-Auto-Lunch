@@ -12,11 +12,21 @@
   }
   function createRunner(adapter) {
     const emptyCounts=()=>({success:0,failed:0,skipped:0,unknown:0,processing:0,blocked:0});
-    let state = {status:'idle',jobId:'',results:[],counts:emptyCounts(),total:0,page:0,message:'等待读取极鲸云商品'}, active = false, stopping = false;
+    let state = {status:'idle',jobId:'',results:[],counts:emptyCounts(),total:0,page:0,message:'等待读取极鲸云商品'}, active = false, stopping = false, verificationWaiter=null;
     const snapshot = () => JSON.parse(JSON.stringify(state));
     const add = row => {state.results.push(row);state.total++;state.counts[row.status]++;if(state.results.length>500)state.results.shift();return row;};
     const change = (row,result) => {state.counts[row.status]--;Object.assign(row,result);state.counts[row.status]++;};
     const emit = async patch => { Object.assign(state, patch); await adapter.changed(snapshot()); };
+    const controls={isStopping:()=>stopping,async pauseForVerification() {
+      if(stopping)return false;
+      let resolve;const answered=new Promise(r=>{resolve=r;});verificationWaiter=resolve;
+      try {
+        await emit({status:'waitingVerification',message:'出现安全验证，已暂停；请在极鲸云完成人工验证，再点击“验证处理后继续”。关闭窗口本身不代表验证通过。'});
+        if(stopping)resolve(false);
+        const proceed=await answered;if(!proceed || stopping)return false;
+        await emit({status:'running',message:'继续核对当前商品结果，未重复点击采集'});return true;
+      } finally {if(verificationWaiter===resolve)verificationWaiter=null;}
+    }};
     async function run(options) {
       try {
         const history = indexHistory(await adapter.history());
@@ -32,15 +42,17 @@
           const items = page === 1 ? listing.items.filter(item => selected.has(item.id)) : listing.items;
           for (const item of items) {
             if (stopping) break;
-            await adapter.guard(listing.fingerprint);
+            await adapter.guard(listing.fingerprint,controls);
+            if(stopping)break;
             const key=productKey(item.id), previous = history.get(key);
             if (seen.has(key) || previous?.status === 'success') {
               add({...item,status:'skipped',message:previous?.status==='success'?'已采集，跳过':'本次已处理，跳过'});
               await emit({}); continue;
             }
             if (['processing', 'unknown'].includes(previous?.status)) {
-              add({...item, status: 'unknown', message: '上次结果未确认，请在妙手采集箱核对后手动处理此商品'});
-              await emit({status: 'needsReview', message: '存在未确认的采集结果，已停止；可取消勾选该商品后处理其他商品'}); return;
+              seen.add(key);
+              add({...item, status:'unknown',message:'历史结果未确认，已隔离并跳过；请在妙手采集箱人工核对，未重复采集'});
+              await emit({});continue;
             }
             seen.add(key);
             const row = add({...item, status:'processing', message:'正在采集'});
@@ -51,7 +63,7 @@
                 if (stopping) throw Error('已停止');
                 await adapter.save(item.id, {...item, status: 'processing', updatedAt: Date.now()});
                 dispatched = true;
-              });
+              },controls);
             } catch (error) { result = {status: dispatched ? 'unknown' : 'blocked', message: error.message}; }
             if (!['success', 'failed', 'unknown', 'blocked'].includes(result?.status)) result = {status: 'unknown', message: '网站未返回可确认的采集结果'};
             if (dispatched) {
@@ -62,19 +74,21 @@
             change(row,result);
             await emit({});
             if (!['success', 'failed'].includes(result.status)) {
-              await emit({status: 'needsReview', message: result.message + '；已停止，请检查极鲸云页面'}); return;
+              if(result.status==='unknown' && result.continueSafe===true && !stopping)continue;
+              await emit({status: stopping?'stopped':'needsReview', message: result.message + '；已停止，请检查极鲸云页面'}); return;
             }
-            await adapter.closeResult();
+            await adapter.closeResult(controls);
             if(state.counts.success>=options.quantity)break;
           }
           if (stopping || state.counts.success>=options.quantity) break;
-          await adapter.guard(listing.fingerprint);
-          const next = await adapter.nextPage(listing);
+          await adapter.guard(listing.fingerprint,controls);
+          if(stopping)break;
+          const next = await adapter.nextPage(listing,controls);
           if (!next) break;
           listing = next;
         }
         const reached=state.counts.success>=options.quantity;
-        await emit({status:stopping?'stopped':reached?'completed':'exhausted',current:'',message:stopping?'已停止，当前商品已等待结果，未继续点击':reached?`采集完成：新增成功 ${state.counts.success}/${options.quantity} 件`:`已到列表末页，新增成功 ${state.counts.success}/${options.quantity} 件，跳过 ${state.counts.skipped} 件`});
+        await emit({status:stopping?'stopped':reached?'completed':'exhausted',current:'',message:(stopping?'已停止，当前商品已等待结果，未继续点击':reached?`采集完成：新增成功 ${state.counts.success}/${options.quantity} 件`:`已到列表末页，新增成功 ${state.counts.success}/${options.quantity} 件，跳过 ${state.counts.skipped} 件`)+(state.counts.unknown?`；待核对 ${state.counts.unknown} 件已隔离，未重复采集`:'')});
       } catch (error) {
         const current = state.results.findLast(item => item.status === 'processing');
         if (current) change(current,{status:'unknown',message:'结果记录或页面状态未能确认，请手动核对'});
@@ -91,7 +105,8 @@
         const task = run(options);
         return {state: snapshot(), task};
       },
-      stop() { if (active) { stopping = true; state.message = '正在停止：等待当前商品结果后结束'; } return snapshot(); },
+      resumeVerification() { if(!active || !verificationWaiter)throw Error('当前没有等待验证的任务'); verificationWaiter(true);return snapshot(); },
+      stop() { if (active) { stopping = true; verificationWaiter?.(false);state.message = '正在停止：等待当前商品结果后结束'; } return snapshot(); },
     };
   }
   if (typeof module === 'object' && module.exports) module.exports = {createRunner,indexHistory,productKey};

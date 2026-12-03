@@ -9,7 +9,7 @@ const code = '/* Geekbi batch collection controls.' + source;
 const settle = () => new Promise(resolve => setImmediate(resolve));
 function setup() {
   const document=createDocument();document.readyState='complete';
-  for (const id of ['geekbiCollection','collectionAutomation','geekbiConnection','geekbiInstall','geekbiSource','geekbiRefreshTabs','geekbiTemplate','geekbiRefreshTemplates','geekbiRead','geekbiReadCurrent','geekbiQuantity','geekbiStart','geekbiStop','geekbiSelectAll','geekbiSelection','geekbiQuantityHint','geekbiMessage','geekbiRows','geekbiSummary','geekbiProgress','geekbiFocus']) document.createNode(id);
+  for (const id of ['geekbiCollection','collectionAutomation','geekbiConnection','geekbiInstall','geekbiSource','geekbiRefreshTabs','geekbiTemplate','geekbiRefreshTemplates','geekbiRead','geekbiReadCurrent','geekbiQuantity','geekbiStart','geekbiStop','geekbiResumeVerification','geekbiSelectAll','geekbiSelection','geekbiQuantityHint','geekbiMessage','geekbiRows','geekbiSummary','geekbiProgress','geekbiFocus']) document.createNode(id);
   document.getElementById('geekbiQuantity').value='100';
   const callbacks={}, requests=[], timers=new Map();let serial=0, state={status:'idle',jobId:'',results:[]}, send;
   const location={origin:'http://127.0.0.1:8787'};
@@ -27,6 +27,7 @@ function setup() {
       else if(message.action==='status')data=state;
       else if(message.action==='start'){state={status:'running',jobId:'job-1',results:[],message:'正在采集'};data=state;}
       else if(message.action==='stop'){state={...state,message:'正在停止'};data=state;}
+      else if(message.action==='resumeVerification'){state={...state,status:'running',message:'核对结果'};data=state;}
       reply(message,{ok:true,data});
     });
   }};
@@ -105,4 +106,12 @@ test('current-state read works without a template and starts in current mode',as
   await h.$('geekbiReadCurrent').dispatch('click');await h.$('geekbiStart').dispatch('click');await settle();
   assert.equal(h.requests.filter(row=>row.action==='applyTemplate').length,0);
   const start=h.requests.find(row=>row.action==='start');assert.equal(start.options.mode,'current');assert.equal(start.options.fingerprint,'rows-2');
+});
+
+test('verification pause locks the source and exposes resume without a second start',async()=>{
+  const h=setup();await h.window.geekbiCollection.open();
+  h.setState({status:'waitingVerification',jobId:'pending-job',results:[],message:'人工验证'});
+  await h.$('geekbiProgress').dispatch('click');
+  assert.equal(h.$('geekbiResumeVerification').hidden,false);assert.equal(h.$('geekbiSource').disabled,true);assert.equal(h.$('geekbiStop').disabled,false);
+  await h.$('geekbiResumeVerification').dispatch('click');assert.equal(h.requests.at(-1).action,'resumeVerification');assert.equal(h.requests.filter(x=>x.action==='start').length,0);
 });

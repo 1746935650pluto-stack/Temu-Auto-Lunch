@@ -17,7 +17,7 @@ function harness(options = {}) {
     changed: async state => { snapshots.push(state); options.changed?.(state); },
     inspect: async () => listing(),
     guard: async () => { if (stopped) throw Error('筛选已变化'); },
-    collect: async (row, beforeClick) => { await beforeClick(); clicks.push(row.id); if (options.collect) return options.collect(row); return {status:'success', message:'采集完成'}; },
+    collect: async (row, beforeClick,control) => { await beforeClick(); clicks.push(row.id); if (options.collect) return options.collect(row,control); return {status:'success', message:'采集完成'}; },
     closeResult: async () => { if (options.closeError) throw Error('采集窗口未关闭'); if (options.changeAfterClose) stopped = true; },
     nextPage: async () => { if (page + 1 === pages.length) return null; page++; return listing(); },
   };
@@ -38,10 +38,10 @@ test('known success is skipped across jobs and repeated pages', async () => {
   assert.deepEqual(h.clicks, ['2:48','3:48']);
   assert.equal(h.runner.snapshot().counts.skipped, 2);
 });
-test('unresolved receipt from a refresh blocks automatic replay', async () => {
+test('unresolved receipt is quarantined without replaying it or blocking other goods', async () => {
   for (const status of ['unknown','processing']) {
     const h = harness({history:{'1:48':{status}}}); await h.start().task;
-    assert.deepEqual(h.clicks, []); assert.equal(h.runner.snapshot().status, 'needsReview');
+    assert.deepEqual(h.clicks, ['2:48','3:48']); assert.equal(h.runner.snapshot().status, 'exhausted');assert.equal(h.history['1:48'].status,status);assert.equal(h.runner.snapshot().counts.unknown,1);
   }
 });
 test('uncertain result stops without closing or repeating the write', async () => {
@@ -112,7 +112,7 @@ test('the same product on two sites is clicked at most once within a job',async(
   await h.start({quantity:2}).task;assert.deepEqual(h.clicks,['1:48','2:48']);assert.equal(h.runner.snapshot().counts.skipped,1);
 });
 test('an unresolved receipt from another site still blocks a second write',async()=>{
-  const h=harness({history:{'1:211':{status:'unknown'}}});await h.start({quantity:1}).task;assert.deepEqual(h.clicks,[]);assert.equal(h.runner.snapshot().status,'needsReview');
+  const h=harness({history:{'1:211':{status:'unknown'}}});await h.start({quantity:1}).task;assert.deepEqual(h.clicks,['2:48']);assert.equal(h.runner.snapshot().status,'completed');assert.equal(h.history['1:211'].status,'unknown');
 });
 test('quantity search can pass 100 already-collected pages without a page-count cap',async()=>{
   const pages=Array.from({length:105},(_,i)=>[item(i+1)]),history=Object.fromEntries(pages.slice(0,-1).map(([row])=>[row.id,{status:'success'}]));
@@ -180,8 +180,8 @@ test('a source exhausted before its target releases the worker lease',async()=>{
   await h.call('progress',{state:{jobId:first.data.jobId,status:'exhausted'}},h.source);assert.equal(h.data.session.lease,null);
 });
 
-function domAdapter({completeAfter=2, hiddenCaptcha=true, offscreenCaptcha=false, duplicates=false, closeAfter=0, closeOn=1, neverClose=false, clockFails=false, noClockAck=false}={}) {
-  let now=0, ticks=0, clicked=0, saved=0, show=false, adapter, listener, starts=0, closeClicks=0, closeAt=Infinity, pageTimers=0;
+function domAdapter({completeAfter=2, hiddenCaptcha=true, offscreenCaptcha=false, duplicates=false, closeAfter=0, closeOn=1, neverClose=false, clockFails=false, noClockAck=false, captchaAt=Infinity}={}) {
+  let now=0, ticks=0, clicked=0, saved=0, show=false, adapter, listener, starts=0, closeClicks=0, closeAt=Infinity, pageTimers=0, challenge=false;
   const element=(value='')=>({textContent:value,getClientRects:()=>[{}],getBoundingClientRect:()=>({width:100,height:100,left:10,right:110,top:10,bottom:110}),getAttribute:()=>null});
   const open=element('打开采集箱'), loading=element('正在读取商品数据，请稍后'), close=element();
   const modal=element('正在采集 采集完成');
@@ -193,7 +193,7 @@ function domAdapter({completeAfter=2, hiddenCaptcha=true, offscreenCaptcha=false
   let size=100;
   const sizeControl=element();sizeControl.querySelector=()=>element(size+' 条/页');
   const pager=element();pager.querySelector=selector=>selector==='.arco-pagination-item-active'?element('1'):selector==='.arco-pagination-options .arco-select'?sizeControl:null;
-  const captcha=element();if(hiddenCaptcha)captcha.getClientRects=()=>[];
+  const captcha=element();if(hiddenCaptcha)captcha.getClientRects=()=>challenge?[{}]:[];
   if(offscreenCaptcha)captcha.getBoundingClientRect=()=>({width:218,height:276,left:0,right:218,top:-1000000,bottom:-999724});
   const document={title:'极鲸云',querySelectorAll:selector=>{
     if(selector==='.goods-card')return duplicates?[card,card]:[card];if(selector==='.arco-pagination' || selector==='.arco-table-pagination .arco-pagination')return[pager];
@@ -201,7 +201,7 @@ function domAdapter({completeAfter=2, hiddenCaptcha=true, offscreenCaptcha=false
     if(selector==='.arco-modal')return show?[modal]:[];return[captcha];
   }};
   const chrome={runtime:{id:'helper',onMessage:{addListener:fn=>listener=fn},sendMessage:async message=>{
-    if(message.action==='wait'){if(clockFails)throw Error('clock disconnected');now+=message.ms;ticks++;if(ticks>=completeAfter)loading.textContent='采集完成';if(now>=closeAt)show=false;}
+    if(message.action==='wait'){if(clockFails)throw Error('clock disconnected');now+=message.ms;ticks++;if(ticks===captchaAt)challenge=true;if(ticks>=completeAfter)loading.textContent='采集完成';if(now>=closeAt)show=false;}
     return {ok:true,data:message.action==='historyGet'?{'100:211':{status:'success'}}:true};
   }}};
   const FakeDate={now:()=>now};
@@ -210,7 +210,7 @@ function domAdapter({completeAfter=2, hiddenCaptcha=true, offscreenCaptcha=false
   const context={chrome,document,window,crypto:require('node:crypto').webcrypto,innerWidth:1920,innerHeight:1080,location:{origin:'https://www.geekbi.com',href:'https://www.geekbi.com/data/goods/hot-sale',pathname:'/data/goods/hot-sale',hash:''},URL,Date:FakeDate,getComputedStyle:()=>({visibility:'visible'}),setTimeout:()=>{pageTimers++;throw Error('hidden page timer must not be used');},console,GeekbiCollectionRunner:{indexHistory,productKey,createRunner:a=>{adapter=a;return{busy:()=>false,snapshot:()=>({status:'idle',results:[]}),start:()=>{starts++;return{state:{status:'running'},task:Promise.resolve()};}};}}};
   vm.runInNewContext(fs.readFileSync(path.join(helper,'templates.js'),'utf8'),context);
   vm.runInNewContext(fs.readFileSync(path.join(helper,'collector.js'),'utf8'),context);
-  return {adapter,setSize:value=>size=value,stats:()=>({clicked,ticks,saved,starts,closeClicks,pageTimers,now}),hide:()=>{show=false;},replace:()=>{document.querySelectorAll=selector=>selector==='.arco-modal'?[{...modal}]:[];},beforeClick:async()=>{saved++;},call:(action,extra={})=>new Promise(resolve=>listener({scope:'geekbi-collection-v1',action,...extra},{id:'helper'},resolve))};
+  return {adapter,dismissCaptcha:()=>{challenge=false;},setSize:value=>size=value,stats:()=>({clicked,ticks,saved,starts,closeClicks,pageTimers,now}),hide:()=>{show=false;},replace:()=>{document.querySelectorAll=selector=>selector==='.arco-modal'?[{...modal}]:[];},beforeClick:async()=>{saved++;},call:(action,extra={})=>new Promise(resolve=>listener({scope:'geekbi-collection-v1',action,...extra},{id:'helper'},resolve))};
 }
 test('DOM adapter ignores static completion step and waits for actual receipt/button', async () => {
   const h=domAdapter({completeAfter:4});const listing=await h.adapter.inspect();
@@ -292,4 +292,37 @@ test('source discard protection never activates a tab and is restored after term
   await h.call('progress',{state:{jobId:first.data.jobId,status:'completed'}},h.source);
   assert.deepEqual(h.updates,[{id:2,autoDiscardable:false},{id:2,autoDiscardable:true}]);
   assert.equal(h.data.session.lease,null);
+});
+test('96 successes plus one unconfirmed item no longer block the rest of the batch',async()=>{
+  const history=Object.fromEntries(Array.from({length:96},(_,i)=>[`${i+1}:48`,{status:'success'}]));history['97:48']={status:'unknown'};
+  const h=harness({pages:[Array.from({length:100},(_,i)=>item(i+1))],history});await h.start({quantity:2}).task;
+  assert.deepEqual(h.clicks,['98:48','99:48']);assert.equal(h.runner.snapshot().status,'completed');assert.equal(h.runner.snapshot().counts.skipped,96);assert.equal(h.runner.snapshot().counts.unknown,1);assert.equal(h.history['97:48'].status,'unknown');
+});
+test('manual verification resume observes the pending product without dispatching it twice',async()=>{
+  let control;
+  const h=harness({collect:async(row,c)=>{if(row.id==='1:48'){control=c;assert.equal(await c.pauseForVerification(),true);}return {status:'success'};}});
+  const {task}=h.start({quantity:1});while(h.runner.snapshot().status!=='waitingVerification')await new Promise(r=>setImmediate(r));
+  assert.deepEqual(h.clicks,['1:48']);assert.equal(h.runner.busy(),true);h.runner.resumeVerification();await task;
+  assert.equal(h.runner.snapshot().counts.success,1);assert.deepEqual(h.clicks,['1:48']);assert.ok(control);
+});
+test('stop while waiting for verification settles the pending write as unknown and does not continue',async()=>{
+  const h=harness({collect:async(row,c)=>({status:await c.pauseForVerification()?'success':'unknown',message:'verification stopped'})});
+  const {task}=h.start();while(h.runner.snapshot().status!=='waitingVerification')await new Promise(r=>setImmediate(r));h.runner.stop();await task;
+  assert.deepEqual(h.clicks,['1:48']);assert.equal(h.history['1:48'].status,'unknown');assert.equal(h.runner.snapshot().status,'stopped');
+});
+test('live captcha pauses result observation and accepts a later receipt without another click',async()=>{
+  const h=domAdapter({captchaAt:2,completeAfter:4});const listing=await h.adapter.inspect();let resolve,paused=false;
+  const task=h.adapter.collect(listing.items[0],h.beforeClick,{pauseForVerification:()=>{paused=true;return new Promise(r=>resolve=r);}});
+  while(!paused)await new Promise(r=>setImmediate(r));assert.equal(h.stats().clicked,1);h.dismissCaptcha();resolve(true);
+  assert.equal((await task).status,'success');assert.equal(h.stats().clicked,1);
+});
+test('dismissed verification with no result window quarantines that product without a retry',async()=>{
+  const h=domAdapter({captchaAt:2,completeAfter:1000});const listing=await h.adapter.inspect();
+  const result=await h.adapter.collect(listing.items[0],h.beforeClick,{pauseForVerification:async()=>{h.dismissCaptcha();h.hide();return true;}});
+  assert.equal(result.status,'unknown');assert.equal(result.continueSafe,true);assert.equal(h.stats().clicked,1);
+});
+test('a verification pause retains the lease and only the leased tab can resume',async()=>{
+  const h=background();const first=await h.call('start',{tabId:2,options:{}});
+  await h.call('progress',{state:{jobId:first.data.jobId,status:'waitingVerification'}},h.source);
+  assert.ok(h.data.session.lease);assert.equal((await h.call('resumeVerification',{tabId:3})).ok,false);assert.equal((await h.call('resumeVerification',{tabId:2})).ok,true);
 });

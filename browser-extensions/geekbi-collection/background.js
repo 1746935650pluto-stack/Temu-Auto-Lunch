@@ -84,12 +84,16 @@ async function handle(message, sender) {
       const stored = (await chrome.storage.session.get('state:' + message.tabId))['state:' + message.tabId];
       if (!live.jobId && stored?.jobId) {
         if (lease?.tabId === message.tabId) await releaseLease();
-        return stored.status === 'running' ? {...stored, status: 'needsReview', message:'极鲸云页面已刷新，任务停止；未确认的商品请手动核对'} : stored;
+        return ['running','waitingVerification'].includes(stored.status) ? {...stored, status: 'needsReview', message:'极鲸云页面已刷新，任务停止；未确认的商品请手动核对'} : stored;
       }
       return live;
     } catch (error) { if (lease?.tabId === message.tabId) await releaseLease(); throw error; }
   }
   if (message.action === 'stop') return send(message.tabId, 'stop');
+  if (message.action === 'resumeVerification') {
+    if(lease?.tabId!==message.tabId)throw Error('当前标签页没有等待中的采集任务');
+    return send(message.tabId,'resumeVerification');
+  }
   if (message.action === 'start') {
     if (lease) throw Error('已有采集任务正在运行，请先等待结束或停止原任务');
     const jobId = crypto.randomUUID();
