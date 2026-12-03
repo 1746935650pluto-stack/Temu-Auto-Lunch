@@ -12,11 +12,12 @@ function harness(options = {}) {
   const history = structuredClone(options.history || {}), clicks = [], snapshots = [], saves = [];
   const listing = () => ({items:pages[page], page:page + 1, fingerprint:'page-' + page});
   const adapter = {
+    wait:async ms=>{await options.wait?.(ms);},
     history: async () => history,
     save: async (id, row) => { saves.push(row.status); if (options.saveError === row.status) throw Error('storage unavailable'); history[id] = row; },
     changed: async state => { snapshots.push(state); options.changed?.(state); },
     inspect: async () => listing(),
-    guard: async () => { if (stopped) throw Error('筛选已变化'); },
+    guard: async () => { if (stopped) throw Error('筛选已变化');await options.guard?.(); },
     collect: async (row, beforeClick,control) => { await beforeClick(); clicks.push(row.id); if (options.collect) return options.collect(row,control); return {status:'success', message:'采集完成'}; },
     closeResult: async () => { if (options.closeError) throw Error('采集窗口未关闭'); if (options.changeAfterClose) stopped = true; },
     nextPage: async () => { if (page + 1 === pages.length) return null; page++; return listing(); },
@@ -180,7 +181,7 @@ test('a source exhausted before its target releases the worker lease',async()=>{
   await h.call('progress',{state:{jobId:first.data.jobId,status:'exhausted'}},h.source);assert.equal(h.data.session.lease,null);
 });
 
-function domAdapter({completeAfter=2, hiddenCaptcha=true, offscreenCaptcha=false, duplicates=false, closeAfter=0, closeOn=1, neverClose=false, clockFails=false, noClockAck=false, captchaAt=Infinity}={}) {
+function domAdapter({completeAfter=2, hiddenCaptcha=true, offscreenCaptcha=false, duplicates=false, closeAfter=0, closeOn=1, neverClose=false, clockFails=false, noClockAck=false, captchaAt=Infinity,captchaClearAt=Infinity,verificationAt=Infinity,verificationClearAt=Infinity,hideAt=Infinity}={}) {
   let now=0, ticks=0, clicked=0, saved=0, show=false, adapter, listener, starts=0, closeClicks=0, closeAt=Infinity, pageTimers=0, challenge=false;
   const element=(value='')=>({textContent:value,getClientRects:()=>[{}],getBoundingClientRect:()=>({width:100,height:100,left:10,right:110,top:10,bottom:110}),getAttribute:()=>null});
   const open=element('打开采集箱'), loading=element('正在读取商品数据，请稍后'), close=element();
@@ -201,7 +202,7 @@ function domAdapter({completeAfter=2, hiddenCaptcha=true, offscreenCaptcha=false
     if(selector==='.arco-modal')return show?[modal]:[];return[captcha];
   }};
   const chrome={runtime:{id:'helper',onMessage:{addListener:fn=>listener=fn},sendMessage:async message=>{
-    if(message.action==='wait'){if(clockFails)throw Error('clock disconnected');now+=message.ms;ticks++;if(ticks===captchaAt)challenge=true;if(ticks>=completeAfter)loading.textContent='采集完成';if(now>=closeAt)show=false;}
+    if(message.action==='wait'){if(clockFails)throw Error('clock disconnected');now+=message.ms;ticks++;if(ticks===captchaAt)challenge=true;if(ticks>=captchaClearAt)challenge=false;if(ticks>=verificationAt && ticks<verificationClearAt)loading.textContent='操作较频繁，请完成安全验证后继续';if(ticks>=verificationClearAt && ticks<completeAfter)loading.textContent='正在读取商品数据，请稍后';if(ticks>=hideAt)show=false;if(ticks>=completeAfter)loading.textContent='采集完成';if(now>=closeAt)show=false;}
     return {ok:true,data:message.action==='historyGet'?{'100:211':{status:'success'}}:true};
   }}};
   const FakeDate={now:()=>now};
@@ -210,7 +211,7 @@ function domAdapter({completeAfter=2, hiddenCaptcha=true, offscreenCaptcha=false
   const context={chrome,document,window,crypto:require('node:crypto').webcrypto,innerWidth:1920,innerHeight:1080,location:{origin:'https://www.geekbi.com',href:'https://www.geekbi.com/data/goods/hot-sale',pathname:'/data/goods/hot-sale',hash:''},URL,Date:FakeDate,getComputedStyle:()=>({visibility:'visible'}),setTimeout:()=>{pageTimers++;throw Error('hidden page timer must not be used');},console,GeekbiCollectionRunner:{indexHistory,productKey,createRunner:a=>{adapter=a;return{busy:()=>false,snapshot:()=>({status:'idle',results:[]}),start:()=>{starts++;return{state:{status:'running'},task:Promise.resolve()};}};}}};
   vm.runInNewContext(fs.readFileSync(path.join(helper,'templates.js'),'utf8'),context);
   vm.runInNewContext(fs.readFileSync(path.join(helper,'collector.js'),'utf8'),context);
-  return {adapter,dismissCaptcha:()=>{challenge=false;},setSize:value=>size=value,stats:()=>({clicked,ticks,saved,starts,closeClicks,pageTimers,now}),hide:()=>{show=false;},replace:()=>{document.querySelectorAll=selector=>selector==='.arco-modal'?[{...modal}]:[];},beforeClick:async()=>{saved++;},call:(action,extra={})=>new Promise(resolve=>listener({scope:'geekbi-collection-v1',action,...extra},{id:'helper'},resolve))};
+  return {adapter,wait:ms=>chrome.runtime.sendMessage({action:'wait',ms}),dismissCaptcha:()=>{challenge=false;},setSize:value=>size=value,stats:()=>({clicked,ticks,saved,starts,closeClicks,pageTimers,now}),hide:()=>{show=false;},replace:()=>{document.querySelectorAll=selector=>selector==='.arco-modal'?[{...modal}]:[];},beforeClick:async()=>{saved++;},call:(action,extra={})=>new Promise(resolve=>listener({scope:'geekbi-collection-v1',action,...extra},{id:'helper'},resolve))};
 }
 test('DOM adapter ignores static completion step and waits for actual receipt/button', async () => {
   const h=domAdapter({completeAfter:4});const listing=await h.adapter.inspect();
@@ -325,4 +326,66 @@ test('a verification pause retains the lease and only the leased tab can resume'
   const h=background();const first=await h.call('start',{tabId:2,options:{}});
   await h.call('progress',{state:{jobId:first.data.jobId,status:'waitingVerification'}},h.source);
   assert.ok(h.data.session.lease);assert.equal((await h.call('resumeVerification',{tabId:3})).ok,false);assert.equal((await h.call('resumeVerification',{tabId:2})).ok,true);
+});
+
+test('custom interval waits only between actual writes, including across pages and after failures',async()=>{
+  const waits=[],h=harness({pages:[[item(1),item(2)],[item(3),item(4),item(5)]],history:{'2:48':{status:'success'}},wait:async ms=>waits.push(ms),collect:async row=>({status:row.id==='1:48'?'failed':'success'})});
+  await h.start({quantity:2,intervalSeconds:3}).task;
+  assert.deepEqual(h.clicks,['1:48','3:48','4:48']);assert.deepEqual(waits,[1000,1000,1000,1000,1000,1000]);
+  assert.equal(h.runner.snapshot().intervalSeconds,3);assert.equal(h.runner.snapshot().counts.skipped,1);assert.equal(h.runner.snapshot().status,'completed');
+});
+
+test('zero interval and a one-product target never create an extra wait',async()=>{
+  for(const options of [{quantity:3,intervalSeconds:0},{quantity:1,intervalSeconds:3600}]) {
+    const waits=[],h=harness({wait:async ms=>waits.push(ms)});await h.start(options).task;assert.deepEqual(waits,[]);
+  }
+});
+
+test('stopping during the interval does not dispatch or record the next product',async()=>{
+  let h;h=harness({wait:async()=>h.runner.stop()});await h.start({intervalSeconds:30}).task;
+  assert.deepEqual(h.clicks,['1:48']);assert.equal(h.history['2:48'],undefined);assert.equal(h.runner.snapshot().status,'stopped');
+});
+
+test('page changes during a collection interval are guarded before another write',async()=>{
+  let changed=false;const h=harness({wait:async()=>{changed=true;},guard:async()=>{if(changed)throw Error('列表已变化');}});await h.start({intervalSeconds:2}).task;
+  assert.deepEqual(h.clicks,['1:48']);assert.equal(h.runner.snapshot().status,'needsReview');
+});
+
+test('invalid interval cannot acquire a runner or dispatch a product',()=>{
+  const h=harness();for(const intervalSeconds of [-1,3601,1.5,NaN,Infinity,'5'])assert.throws(()=>h.start({intervalSeconds}),/采集间隔/);
+  assert.equal(h.runner.busy(),false);assert.deepEqual(h.clicks,[]);
+});
+
+async function autoVerification(options,onChange,onWait) {
+  const h=domAdapter(options),listing=await h.adapter.inspect(),snapshots=[],receipts=[];let runner;
+  runner=createRunner({...h.adapter,history:async()=>({}),save:async(id,row)=>receipts.push(row.status),changed:async state=>{snapshots.push(state);onChange?.(state,runner);},wait:async ms=>{await h.adapter.wait(ms);onWait?.(h,runner);}});
+  await runner.start({ids:listing.items.map(x=>x.id),quantity:1,fingerprint:listing.fingerprint}).task;
+  return {h,runner,snapshots,receipts};
+}
+
+test('completed manual captcha automatically resumes the original receipt without a resume command',async()=>{
+  const {h,runner,snapshots}=await autoVerification({captchaAt:2,captchaClearAt:6,completeAfter:8});
+  assert.ok(snapshots.some(x=>x.status==='waitingVerification'));assert.equal(runner.snapshot().status,'completed');assert.equal(h.stats().clicked,1);
+  assert.equal(h.stats().pageTimers,0);
+});
+
+test('a verification-required result pauses even before the captcha iframe is visible',async()=>{
+  const {h,runner,snapshots}=await autoVerification({verificationAt:2,verificationClearAt:6,completeAfter:8});
+  assert.ok(snapshots.some(x=>x.status==='waitingVerification'));assert.equal(runner.snapshot().counts.success,1);assert.equal(h.stats().clicked,1);
+});
+
+test('disappearing verification without a receipt never becomes success or replays the product',async()=>{
+  const {h,runner,receipts}=await autoVerification({captchaAt:2,captchaClearAt:4,hideAt:5,completeAfter:1000});
+  assert.equal(h.stats().clicked,1);assert.equal(runner.snapshot().counts.success,0);assert.equal(runner.snapshot().counts.unknown,1);assert.deepEqual(receipts,['processing','unknown']);
+});
+
+test('closing only the captcha does not resume while the result still requests verification',async()=>{
+  const {h,runner,snapshots}=await autoVerification({captchaAt:2,captchaClearAt:4,verificationAt:2,completeAfter:1000},null,(h,runner)=>{if(h.stats().ticks>=12)runner.stop();});
+  assert.equal(runner.snapshot().status,'stopped');assert.equal(runner.snapshot().counts.success,0);assert.equal(h.stats().clicked,1);
+  assert.equal(snapshots.some(x=>x.message==='继续核对当前商品结果，未重复点击采集'),false);
+});
+
+test('stop during automatic verification monitoring preserves the unknown receipt and cancels continuation',async()=>{
+  const {h,runner,receipts}=await autoVerification({captchaAt:2,completeAfter:1000},(state,runner)=>{if(state.status==='waitingVerification')runner.stop();});
+  assert.equal(runner.snapshot().status,'stopped');assert.equal(h.stats().clicked,1);assert.deepEqual(receipts,['processing','unknown']);
 });

@@ -7,19 +7,19 @@ const {createDocument} = require('./dom_fixture');
 const source = fs.readFileSync(path.join(__dirname,'..','collection-sync.js'),'utf8').split('/* Geekbi batch collection controls.')[1];
 const code = '/* Geekbi batch collection controls.' + source;
 const settle = () => new Promise(resolve => setImmediate(resolve));
-function setup() {
+function setup(storage=new Map()) {
   const document=createDocument();document.readyState='complete';
-  for (const id of ['geekbiCollection','collectionAutomation','geekbiConnection','geekbiInstall','geekbiSource','geekbiRefreshTabs','geekbiTemplate','geekbiRefreshTemplates','geekbiRead','geekbiReadCurrent','geekbiQuantity','geekbiStart','geekbiStop','geekbiResumeVerification','geekbiSelectAll','geekbiSelection','geekbiQuantityHint','geekbiMessage','geekbiRows','geekbiSummary','geekbiProgress','geekbiFocus']) document.createNode(id);
-  document.getElementById('geekbiQuantity').value='100';
+  for (const id of ['geekbiCollection','collectionAutomation','geekbiConnection','geekbiInstall','geekbiSource','geekbiRefreshTabs','geekbiTemplate','geekbiRefreshTemplates','geekbiRead','geekbiReadCurrent','geekbiQuantity','geekbiInterval','geekbiStart','geekbiStop','geekbiResumeVerification','geekbiSelectAll','geekbiSelection','geekbiQuantityHint','geekbiMessage','geekbiRows','geekbiSummary','geekbiProgress','geekbiFocus']) document.createNode(id);
+  document.getElementById('geekbiQuantity').value='100';document.getElementById('geekbiInterval').value='5';
   const callbacks={}, requests=[], timers=new Map();let serial=0, state={status:'idle',jobId:'',results:[]}, send;
   const location={origin:'http://127.0.0.1:8787'};
   const listing={items:[{id:'1:48',goodsId:'1',siteId:'48',title:'<img onerror=bad>'},{id:'2:48',title:'第二件'}],page:2,fingerprint:'rows-2'};
-  const window={addEventListener:(name,fn)=>callbacks[name]=fn,postMessage:message=>{
+  const window={localStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value)},addEventListener:(name,fn)=>callbacks[name]=fn,postMessage:message=>{
     requests.push(message);
     queueMicrotask(()=>{
       if(send)return send(message,reply);
       let data;
-      if(message.action==='hello')data={version:'1.0.7'};
+      if(message.action==='hello')data={version:'1.0.11',capabilities:{collectionInterval:true}};
       else if(message.action==='tabs')data=[{id:2,title:'极鲸云商品',url:'https://www.geekbi.com/data/goods/hot-sale'}];
       else if(message.action==='templates')data=[{name:'通用',common:true}];
       else if(message.action==='applyTemplate')data={...listing,state,templateName:message.templateName};
@@ -114,4 +114,27 @@ test('verification pause locks the source and exposes resume without a second st
   await h.$('geekbiProgress').dispatch('click');
   assert.equal(h.$('geekbiResumeVerification').hidden,false);assert.equal(h.$('geekbiSource').disabled,true);assert.equal(h.$('geekbiStop').disabled,false);
   await h.$('geekbiResumeVerification').dispatch('click');assert.equal(h.requests.at(-1).action,'resumeVerification');assert.equal(h.requests.filter(x=>x.action==='start').length,0);
+});
+
+test('interval defaults to five seconds and is sent with the frozen start options',async()=>{
+  const h=setup();await h.window.geekbiCollection.open();await h.$('geekbiReadCurrent').dispatch('click');await h.$('geekbiStart').dispatch('click');
+  assert.equal(h.requests.find(x=>x.action==='start').options.intervalSeconds,5);assert.equal(h.$('geekbiInterval').disabled,true);
+});
+
+test('custom interval survives reopening and zero remains valid',async()=>{
+  const storage=new Map(),h=setup(storage);h.$('geekbiInterval').value='12';await h.$('geekbiInterval').dispatch('change');assert.equal(setup(storage).$('geekbiInterval').value,'12');
+  h.$('geekbiInterval').value='0';await h.$('geekbiInterval').dispatch('change');assert.equal(setup(storage).$('geekbiInterval').value,'0');
+});
+
+test('invalid interval is rejected without a start and corrupt preferences use the default',async()=>{
+  const h=setup(new Map([['geekbi-collection-interval-seconds','-5']]));assert.equal(h.$('geekbiInterval').value,'5');
+  await h.window.geekbiCollection.open();await h.$('geekbiReadCurrent').dispatch('click');
+  for(const value of ['', '-1','3601','1.5','no']){h.$('geekbiInterval').value=value;await h.$('geekbiStart').dispatch('click');assert.match(h.$('geekbiMessage').textContent,/采集间隔/);}
+  assert.equal(h.requests.some(x=>x.action==='start'),false);
+});
+
+test('an older helper cannot silently ignore the collection interval',async()=>{
+  const h=setup();h.setSend((request,reply)=>{const data=request.action==='hello'?{version:'1.0.10'}:request.action==='tabs'?[{id:2}]:request.action==='templates'?[]:request.action==='inspect'?{...h.listing,state:{status:'idle'}}:{status:'idle'};reply(request,{ok:true,data});});
+  await h.window.geekbiCollection.open();await h.$('geekbiReadCurrent').dispatch('click');await h.$('geekbiStart').dispatch('click');
+  assert.equal(h.$('geekbiStart').disabled,true);assert.equal(h.requests.some(x=>x.action==='start'),false);assert.match(h.$('geekbiConnection').textContent,/重新加载/);
 });

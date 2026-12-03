@@ -75,10 +75,19 @@
     const fingerprint = JSON.stringify([location.href, page, pageSize, templateName, items.map(item => item.id)]);
     return {items, page, pageSize, fingerprint, url: location.href, title: document.title};
   }
-  async function verificationGate(control) {
-    if(!captchaVisible())return true;
+  const verificationMessage=modal=> {
+    const error=text(modal?.querySelector('.error-message, .error-text, .arco-alert-content')) || text(modal?.querySelector('.loading-text'));
+    return /验证/.test(error) && !/登录|授权/.test(error);
+  };
+  async function verificationGate(control, force=false) {
+    if(!force && !captchaVisible())return true;
     if(!control?.pauseForVerification) {blockers();return false;}
-    const proceed=await control.pauseForVerification();
+    let clearSince=null;
+    const proceed=await control.pauseForVerification(()=>{
+      if(captchaVisible() || verificationMessage(collectionModal())){clearSince=null;return false;}
+      if(clearSince===null)clearSince=Date.now();
+      return Date.now()-clearSince>=1000;
+    });
     if(!proceed)return false;
     blockers();return true;
   }
@@ -116,14 +125,15 @@
           settledModal=modal; return {status:'success',message:'采集完成'};
         }
         const error = text(modal.querySelector('.error-message, .error-text, .arco-alert-content')) || status;
-        if (/登录|授权|验证|限流|频繁|次数.*(?:上限|不足)/.test(error)) return {status:'unknown',message:error};
+        if (verificationMessage(modal)) return {verification:true};
+        if (/登录|授权|限流|频繁|次数.*(?:上限|不足)/.test(error)) return {status:'unknown',message:error};
         if (/采集失败|采集出错|商品不存在|商品已下架/.test(error)) {
           settledModal=modal; return {status:'failed',message:error};
         }
         return false;
       }, {wait,timeout:90000,interval:350,error:'90 秒内未确认结果，请核对采集箱；未重复点击'});
       if(!outcome.verification)return outcome;
-      if(!await verificationGate(control))return {status:'unknown',message:'验证期间已停止，当前商品结果未确认'};
+      if(!await verificationGate(control,true))return {status:'unknown',message:'验证期间已停止，当前商品结果未确认'};
       if(!collectionModal()) {
         const unchanged=location.href===listing.url && readListing().fingerprint===listing.fingerprint;
         return {status:'unknown',continueSafe:unchanged,message:'验证处理后采集窗口已消失，当前商品已隔离，未重复提交'};
@@ -133,6 +143,7 @@
     } catch (error) { return {status:'unknown',message:error.message}; }
   }
   const adapter = {
+    wait,
     history: () => rpc('historyGet'),
     save: (id, row) => rpc('historyPut', {id, row}),
     changed: state => rpc('progress', {state}),

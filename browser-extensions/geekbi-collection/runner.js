@@ -17,13 +17,22 @@
     const add = row => {state.results.push(row);state.total++;state.counts[row.status]++;if(state.results.length>500)state.results.shift();return row;};
     const change = (row,result) => {state.counts[row.status]--;Object.assign(row,result);state.counts[row.status]++;};
     const emit = async patch => { Object.assign(state, patch); await adapter.changed(snapshot()); };
-    const controls={isStopping:()=>stopping,async pauseForVerification() {
+    const controls={isStopping:()=>stopping,async pauseForVerification(ready) {
       if(stopping)return false;
       let resolve;const answered=new Promise(r=>{resolve=r;});verificationWaiter=resolve;
       try {
-        await emit({status:'waitingVerification',message:'出现安全验证，已暂停；请在极鲸云完成人工验证，再点击“验证处理后继续”。关闭窗口本身不代表验证通过。'});
+        await emit({status:'waitingVerification',message:'出现安全验证，已暂停；请在极鲸云完成人工验证，验证提示消失后自动核对原结果。也可点击“验证处理后继续”；未确认结果的商品不会重复提交。'});
         if(stopping)resolve(false);
-        const proceed=await answered;if(!proceed || stopping)return false;
+        let proceed;
+        if(typeof ready==='function') {
+          for (;;) {
+            proceed=await Promise.race([answered,adapter.wait(500).then(()=>null)]);
+            if(proceed!==null)break;
+            if(stopping){proceed=false;break;}
+            if(ready()){proceed=true;break;}
+          }
+        } else proceed=await answered;
+        if(!proceed || stopping)return false;
         await emit({status:'running',message:'继续核对当前商品结果，未重复点击采集'});return true;
       } finally {if(verificationWaiter===resolve)verificationWaiter=null;}
     }};
@@ -34,7 +43,7 @@
         if (listing.fingerprint !== options.fingerprint) throw Error('商品列表已变化，请重新读取后再开始');
         const selected = new Set(options.ids);
         if (!selected.size || options.ids.length !== selected.size || options.ids.some(id => !listing.items.some(item => item.id === id))) throw Error('所选商品已变化，请重新读取');
-        const seen = new Set(), visited = new Set();
+        const seen = new Set(), visited = new Set();let hasDispatched=false;
         for (let page = 1; ; page++) {
           if(visited.has(listing.fingerprint))throw Error('翻页返回了重复列表，已停止');
           visited.add(listing.fingerprint);
@@ -54,6 +63,17 @@
               add({...item, status:'unknown',message:'历史结果未确认，已隔离并跳过；请在妙手采集箱人工核对，未重复采集'});
               await emit({});continue;
             }
+            if(hasDispatched && options.intervalSeconds>0) {
+              for(let remaining=options.intervalSeconds*1000;remaining>0 && !stopping;) {
+                await emit({intervalRemainingSeconds:Math.ceil(remaining/1000),message:`采集间隔：${Math.ceil(remaining/1000)} 秒后处理下一件 · 新增 ${state.counts.success}/${options.quantity} 件`});
+                if(stopping)break;
+                const duration=Math.min(1000,remaining);await adapter.wait(duration);remaining-=duration;
+              }
+              await emit({intervalRemainingSeconds:0});
+              if(stopping)break;
+              await adapter.guard(listing.fingerprint,controls);
+              if(stopping)break;
+            }
             seen.add(key);
             const row = add({...item, status:'processing', message:'正在采集'});
             await emit({current: item.id});
@@ -63,6 +83,7 @@
                 if (stopping) throw Error('已停止');
                 await adapter.save(item.id, {...item, status: 'processing', updatedAt: Date.now()});
                 dispatched = true;
+                hasDispatched = true;
               },controls);
             } catch (error) { result = {status: dispatched ? 'unknown' : 'blocked', message: error.message}; }
             if (!['success', 'failed', 'unknown', 'blocked'].includes(result?.status)) result = {status: 'unknown', message: '网站未返回可确认的采集结果'};
@@ -100,8 +121,10 @@
       start(options) {
         if (active) throw Error('当前任务尚未结束');
         if (!Number.isInteger(options?.quantity) || options.quantity < 1 || options.quantity > 100000 || !Array.isArray(options.ids) || !options.ids.length || typeof options.fingerprint !== 'string') throw Error('请先读取并勾选商品，采集数量为 1～100000');
+        options={...options,intervalSeconds:options.intervalSeconds??0};
+        if(!Number.isInteger(options.intervalSeconds) || options.intervalSeconds<0 || options.intervalSeconds>3600)throw Error('采集间隔须为 0～3600 秒的整数');
         active = true; stopping = false;
-        state = {status:'running',jobId:options.jobId,target:options.quantity,results:[],counts:emptyCounts(),total:0,page:0,message:'正在核对商品列表'};
+        state = {status:'running',jobId:options.jobId,target:options.quantity,intervalSeconds:options.intervalSeconds,intervalRemainingSeconds:0,results:[],counts:emptyCounts(),total:0,page:0,message:'正在核对商品列表'};
         const task = run(options);
         return {state: snapshot(), task};
       },

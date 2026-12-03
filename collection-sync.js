@@ -80,7 +80,10 @@
   const $ = id => document.getElementById(id), panel = $('geekbiCollection');
   if (!panel) return;
   const pending = new Map(), selected = new Set();
-  let connected = false, listing = null, state = null, revision = 0, stateSequence = 0, timer = null, working = false, opening = false;
+  const intervalKey='geekbi-collection-interval-seconds';
+  const validInterval=value=>value.trim()!=='' && Number.isInteger(Number(value)) && Number(value)>=0 && Number(value)<=3600;
+  try {const saved=window.localStorage?.getItem(intervalKey);if(saved!==null && saved!==undefined && validInterval(saved))$('geekbiInterval').value=saved;}catch{}
+  let connected = false, supportsInterval=false, listing = null, state = null, revision = 0, stateSequence = 0, timer = null, working = false, opening = false;
   const labels = {success:'采集完成', failed:'采集失败', skipped:'已采集，跳过', unknown:'待核对', blocked:'已停止', processing:'正在采集'};
   const tabId = () => Number($('geekbiSource').value) || null;
   const active = () => document.getElementById('collectionAutomation')?.classList.contains('active');
@@ -109,13 +112,14 @@
     $('geekbiTemplate').disabled = running || !connected || !tabId();
     $('geekbiRefreshTemplates').disabled = running || !connected || !tabId();
     $('geekbiQuantity').disabled = running;
-    $('geekbiStart').disabled = running || !connected || !listing || !selected.size;
+    $('geekbiInterval').disabled = running;
+    $('geekbiStart').disabled = running || !connected || !supportsInterval || !listing || !selected.size;
     $('geekbiStop').disabled = !connected || !['running','waitingVerification'].includes(state?.status) || working;
     $('geekbiResumeVerification').hidden=state?.status!=='waitingVerification';
     $('geekbiResumeVerification').disabled=!connected || working;
     $('geekbiSelectAll').disabled = running || !listing;
     $('geekbiSelection').textContent = listing ? `第 ${listing.page} 页 · 已选 ${selected.size} / ${listing.items.length} 件` : '等待读取商品';
-    $('geekbiQuantityHint').textContent = '读取前自动设置 100 条/页；按新增成功件数计，已采集商品自动跳过，不足时自动翻页。';
+    $('geekbiQuantityHint').textContent = '读取前自动设置 100 条/页；按新增成功件数计，已采集商品自动跳过，不足时自动翻页。间隔用于上一件处理结束到下一件开始，0 秒表示不额外等待。';
   }
   function render() {
     const rows = $('geekbiRows'); rows.replaceChildren();
@@ -159,7 +163,8 @@
       const hello = await request('hello');
       if (current !== revision) return;
       if (/^1\.0\.[0123]$/.test(hello.version)) throw Error('请重新加载新版采集助手，再刷新极鲸云和控制台，以启用当前状态采集');
-      connected = true; $('geekbiConnection').textContent = `扩展已连接 v${hello.version}`; $('geekbiInstall').hidden = true;
+      supportsInterval=hello.capabilities?.collectionInterval===true;
+      connected = true; $('geekbiConnection').textContent = `扩展已连接 v${hello.version}`+(supportsInterval?'':' · 请重新加载采集助手并刷新极鲸云，以启用采集间隔'); $('geekbiInstall').hidden = true;
       const tabs = await request('tabs'); if (current !== revision) return;
       const select = $('geekbiSource'); select.replaceChildren();
       const empty = document.createElement('option'); empty.value = ''; empty.textContent = tabs.length ? '请选择极鲸云标签页' : '请先在 Chrome 打开极鲸云商品列表'; select.append(empty);
@@ -207,13 +212,23 @@
   $('geekbiRead').addEventListener('click',()=>readSource('template'));
   $('geekbiReadCurrent').addEventListener('click',()=>readSource('current'));
   $('geekbiQuantity').addEventListener('change', controls);
+  $('geekbiInterval').addEventListener('change',()=>{
+    const value=$('geekbiInterval').value;
+    if(!validInterval(value)){message('采集间隔须为 0～3600 秒的整数');return;}
+    try{window.localStorage?.setItem(intervalKey,String(Number(value)));}catch{}
+  });
   $('geekbiSelectAll').addEventListener('change', event => { selected.clear(); if (event.target.checked && listing) for (const item of listing.items) selected.add(item.id); render(); });
   $('geekbiStart').addEventListener('click', async () => {
     if (busy() || !listing) return;
+    if(!supportsInterval){message('请重新加载采集助手并刷新极鲸云及控制台，以启用采集间隔');return;}
     const quantity = Number($('geekbiQuantity').value);
     if (!Number.isInteger(quantity) || quantity < 1 || quantity > 100000) { message('采集数量须为 1～100000 的整数'); return; }
+    const intervalValue=$('geekbiInterval').value;
+    if(!validInterval(intervalValue)){message('采集间隔须为 0～3600 秒的整数');return;}
+    const intervalSeconds=Number(intervalValue);
+    try{window.localStorage?.setItem(intervalKey,String(intervalSeconds));}catch{}
     ++revision; ++stateSequence; clearTimeout(timer); working = true; controls();
-    try { state = await request('start', {tabId:tabId(), options:{ids:[...selected], quantity, fingerprint:listing.fingerprint,templateName:listing.templateName,mode:listing.mode}}); message(state.message); }
+    try { state = await request('start', {tabId:tabId(), options:{ids:[...selected], quantity, intervalSeconds, fingerprint:listing.fingerprint,templateName:listing.templateName,mode:listing.mode}}); message(state.message); }
     catch (error) { message(error.message + '；请刷新进度确认是否已启动'); }
     finally { working = false; render(); void refreshState(); }
   });
