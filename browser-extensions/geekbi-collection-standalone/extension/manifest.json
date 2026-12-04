@@ -1,0 +1,49 @@
+{
+  "manifest_version": 3,
+  "name": "极鲸云批量采集·独立版",
+  "version": "1.0.0",
+  "description": "独立采集控制台：按模板或当前状态批量采集，自动翻页、历史去重与随机间隔。",
+  "minimum_chrome_version": "120",
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "https://www.geekbi.com/*",
+    "https://geekbi.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "极鲸云采集·独立版",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.geekbi.com/*",
+        "https://geekbi.com/*"
+      ],
+      "js": [
+        "page-clock.js"
+      ],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://www.geekbi.com/*",
+        "https://geekbi.com/*"
+      ],
+      "js": [
+        "runner.js",
+        "templates.js",
+        "collector.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none';"
+  }
+}

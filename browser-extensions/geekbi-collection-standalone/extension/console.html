@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>极鲸云采集 · 独立版</title><link rel="stylesheet" href="console.css"></head>
+<body>
+<main id="geekbiCollection">
+  <header class="page-heading"><div><p class="eyebrow">CHROME EXTENSION</p><h1>极鲸云采集 <span>独立版</span></h1><p class="intro">选好商品，设定数量，剩下的交给采集助手。</p></div><a class="button" href="https://www.geekbi.com/data/goods/hot-sale" target="_blank" rel="noopener noreferrer">打开极鲸云 ↗</a></header>
+  <section class="card settings" aria-label="采集设置">
+    <div class="section-heading"><strong id="geekbiConnection" role="status">正在连接扩展…</strong><button id="geekbiRefreshTabs" type="button">刷新标签页</button></div>
+    <p id="geekbiInstall" class="notice" hidden>扩展暂未连接，请重新打开此控制台；更新扩展后请刷新极鲸云页面。</p>
+    <div class="controls">
+      <label class="source-field">极鲸云标签页<select id="geekbiSource" disabled><option value="">正在查找标签页…</option></select></label>
+      <label class="template-field">搜索模板<select id="geekbiTemplate" disabled><option value="">先选择标签页</option></select></label>
+      <button id="geekbiRefreshTemplates" disabled type="button">刷新模板</button>
+      <label>新增数量（件）<input id="geekbiQuantity" type="number" min="1" max="100000" step="1" value="100" inputmode="numeric"></label>
+      <label><span id="geekbiIntervalRange">随机间隔 5～8 秒</span><input id="geekbiInterval" type="number" min="0" max="3600" step="1" value="5" inputmode="numeric" title="填写下限 X，每次在 X～X+3 秒中随机取一个整数"></label>
+    </div>
+    <div class="actions"><div class="read-actions"><button id="geekbiRead" type="button" disabled>按模板采集</button><button id="geekbiReadCurrent" type="button" disabled>按当前状态采集</button></div><div class="run-actions"><button id="geekbiStart" type="button" class="primary" disabled>开始批量采集</button><button id="geekbiResumeVerification" type="button" hidden>验证处理后继续</button><button id="geekbiStop" type="button" class="stop" disabled>停止</button></div></div>
+    <p id="geekbiQuantityHint" class="hint"></p><p class="account-note">采集到当前 Chrome 中登录的妙手采集箱。独立版单独保存采集历史。</p>
+  </section>
+  <section class="card progress" aria-label="采集进度"><div class="section-heading"><h2 id="geekbiSummary">新增 0 · 失败 0 · 跳过 0 · 待核对 0</h2><div class="small-actions"><button id="geekbiProgress" type="button">刷新进度</button><button id="geekbiFocus" type="button">查看原页面 ↗</button></div></div><p id="geekbiMessage" role="status" aria-live="polite">选择标签页并读取商品后开始。</p></section>
+  <section class="card results" aria-label="商品列表"><div class="section-heading"><label class="check-all"><input type="checkbox" id="geekbiSelectAll" disabled>全选当前页</label><span id="geekbiSelection">等待读取商品</span></div><div class="table-wrap"><table><thead><tr><th scope="col">选择</th><th scope="col">商品</th><th scope="col">采集结果</th></tr></thead><tbody id="geekbiRows"></tbody></table></div></section>
+  <footer>关闭控制台后，已开始的任务仍在源标签页执行。请保持 Chrome 和极鲸云标签页打开。</footer>
+</main><script src="console.js"></script></body></html>

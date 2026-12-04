@@ -1,0 +1,8 @@
+dist/
+preview/
+__pycache__/
+tests/__pycache__/
+original-baseline.json
+publish-transfer.json
+validation-result.json
+github-sync-result.json
