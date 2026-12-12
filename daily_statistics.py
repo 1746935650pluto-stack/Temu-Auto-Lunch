@@ -178,7 +178,14 @@ class DailyStatistics:
 
 
 def shop_report(accounts, order_path, query):
-    start, end, selected = parameters(query, accounts)
+    comparison_keys = {'compare', 'historyStart'}
+    if any(len(query[key]) != 1 for key in comparison_keys & query.keys()):
+        raise ValueError('历史对比参数不正确')
+    compare = query.get('compare', [None])[0]
+    history_start = query.get('historyStart', [None])[0]
+    if compare not in (None, '1') or history_start is not None and (not history_start or compare != '1'):
+        raise ValueError('历史对比参数不正确')
+    start, end, selected = parameters({k: v for k, v in query.items() if k not in comparison_keys}, accounts)
     if query.get('accountId', ['all'])[0] == 'all' or len(selected) != 1:
         raise ValueError('请选择单个妙手账号查看店铺数据')
-    return build_shop_report(selected[0], order_path, start, end)
+    return build_shop_report(selected[0], order_path, start, end, compare=compare == '1', history_start=history_start)

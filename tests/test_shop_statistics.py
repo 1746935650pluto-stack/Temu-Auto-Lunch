@@ -1,11 +1,14 @@
 from contextlib import closing
+from datetime import date, datetime
 from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from daily_statistics import build_report, shop_report
 from order_sync import OrderSyncStore
+from order_statistics import BEIJING, build_shop_report
 
 
 class ShopStatisticsTests(unittest.TestCase):
@@ -86,3 +89,107 @@ class ShopStatisticsTests(unittest.TestCase):
                       {'start': ['bad']}, {'start': ['2026-01-01']}, {'extra': ['x']}):
             with self.subTest(query=query), self.assertRaises(ValueError):
                 self.report(**query)
+
+    def compared(self, start='2026-12-12', end='2026-12-12', history=None, account=1):
+        return build_shop_report(self.accounts[account - 1], self.path, date.fromisoformat(start),
+                                 date.fromisoformat(end), compare=True, history_start=history,
+                                 now=datetime(2026, 12, 12, 10, 0, tzinfo=BEIJING))
+
+    def seed_comparison(self, rows, synced='2026-12-12T09:49:00+08:00', path=None):
+        with patch('order_sync.datetime', wraps=datetime) as clock:
+            clock.now.return_value = datetime.fromisoformat(synced)
+            return OrderSyncStore(path or self.path).upsert(rows)
+
+    def test_same_hour_cutoff_uses_beijing_time_and_counts_split_packages_once(self):
+        self.seed_comparison([
+            self.order(1, orderTime='2026-12-12T01:45:00Z'),
+            self.order(2, orderNo='order-1', orderTime='2026-12-12T09:45:00+08:00'),
+            self.order(3, orderTime='2026-12-12T09:49:00+08:00'),
+            self.order(4, orderTime='2026-12-05T09:48:59+08:00', shopId='b', shopName='Alpha'),
+            self.order(5, orderTime='2026-12-05T09:50:00+08:00'),
+        ])
+        report = self.compared(history='2026-12-05')
+        comparison = report['comparison']
+        self.assertEqual((report['totals']['orders'], report['totals']['packages']), (1, 2))
+        self.assertEqual(comparison['totals']['orders'], 1)
+        self.assertEqual(len(comparison['buckets']), 24)
+        self.assertEqual(comparison['buckets'][9]['historyEnd'], '2026-12-05T09:49:00+08:00')
+        self.assertIsNone(comparison['buckets'][10]['currentEnd'])
+        self.assertIsNone(comparison['buckets'][10]['historyEnd'])
+        shops = {row['shopId']: row for row in report['shops']}
+        self.assertEqual(shops['a']['currentBuckets'][9]['packages'], 2)
+        self.assertEqual(shops['b']['historyBuckets'][9]['orders'], 1)
+        self.assertNotEqual(shops['a']['displayName'], shops['b']['displayName'])
+
+    def test_seven_thirty_and_custom_multi_day_align_only_the_final_day(self):
+        self.seed_comparison([
+            self.order(1, orderTime='2026-10-14T23:59:00+08:00'),
+            self.order(2, orderTime='2026-11-12T09:48:00+08:00'),
+            self.order(3, orderTime='2026-11-12T09:50:00+08:00'),
+            self.order(4, orderTime='2026-11-13T23:59:00+08:00'),
+            self.order(5, orderTime='2026-12-12T09:48:00+08:00'),
+        ])
+        for current, custom, lower, upper, days in (
+            ('2026-12-06', None, '2026-11-29', '2026-12-05', 7),
+            ('2026-11-13', None, '2026-10-14', '2026-11-12', 30),
+            ('2026-12-10', '2026-11-10', '2026-11-10', '2026-11-12', 3),
+        ):
+            with self.subTest(days=days):
+                report = self.compared(start=current, history=custom)
+                period = report['comparison']
+                self.assertEqual((period['start'], period['end']), (lower, upper))
+                self.assertEqual(len(period['buckets']), days)
+                self.assertEqual(period['buckets'][-1]['historyEnd'], upper + 'T09:49:00+08:00')
+                self.assertEqual(period['buckets'][-1]['currentEnd'], '2026-12-12T09:49:00+08:00')
+        report = self.compared(start='2026-11-13')
+        self.assertEqual(report['totals']['orders'], 2)
+        self.assertEqual(report['comparison']['totals']['orders'], 2)
+
+    def test_completed_dates_keep_full_days_and_compare_only_selected_account(self):
+        self.seed_comparison([self.order(1, orderTime='2026-12-09T23:59:00+08:00')])
+        self.seed_comparison([self.order(1, orderTime='2026-12-10T23:59:00+08:00')],
+                             path=self.root / 'order_sync.account-2.sqlite3')
+        report = self.compared('2026-12-10', '2026-12-10', account=2)
+        self.assertEqual(report['totals']['orders'], 1)
+        self.assertFalse(report['comparison']['historyHasOrders'])
+        self.assertEqual(report['comparison']['buckets'][23]['currentEnd'], '2026-12-11T00:00:00+08:00')
+        self.assertIsNone(report['comparison']['cutoff'])
+        self.assertTrue(report['comparison']['historyStartsBeforeLocalRecords'])
+
+    def test_empty_successful_sync_advances_cutoff_without_losing_retained_orders(self):
+        self.seed_comparison([self.order(1, orderTime='2026-12-04T10:00:00+08:00'),
+                              self.order(2, orderTime='2026-12-11T08:00:00+08:00')],
+                             synced='2026-12-11T21:00:00+08:00')
+        previous = self.compared('2026-12-06')
+        self.assertTrue(previous['comparison']['waitingForToday'])
+        self.assertEqual(len(previous['comparison']['buckets']), 7)
+        self.assertIsNone(previous['comparison']['buckets'][-1]['currentEnd'])
+        self.seed_comparison([])
+        fresh = self.compared()
+        self.assertFalse(fresh['comparison']['waitingForToday'])
+        self.assertEqual(fresh['comparison']['cutoff'], '2026-12-12T09:49:00+08:00')
+        self.assertEqual(fresh['comparison']['totals']['orders'], 1)
+        self.assertEqual(fresh['totals']['orders'], 0)
+        self.assertEqual(OrderSyncStore(self.path).summary()['count'], 2)
+
+    def test_compare_query_validates_options_and_supported_ranges(self):
+        for query in ({'historyStart': ['2026-11-09']}, {'compare': ['1', '1']},
+                      {'compare': ['yes']}, {'compare': ['1'], 'historyStart': ['']},
+                      {'compare': ['1'], 'historyStart': ['9999-12-31']},
+                      {'compare': ['1'], 'start': ['9999-12-31'], 'end': ['9999-12-31']}):
+            with self.subTest(query=query), self.assertRaises(ValueError):
+                self.report(**query)
+        self.assertEqual(self.report(compare=['1'])['comparison']['start'], '2026-11-09')
+
+    def test_date_only_orders_count_in_full_days_but_not_in_an_hour_or_partial_day(self):
+        self.seed_comparison([self.order(1, orderTime='2026-12-10'),
+                              self.order(2, orderTime='2026-12-12'),
+                              self.order(3, orderTime='2026-12-02'),
+                              self.order(4, orderTime='2026-12-04')])
+        daily = self.compared('2026-12-10', '2026-12-12', history='2026-12-02')
+        self.assertEqual(daily['totals']['orders'], 1)
+        self.assertEqual(daily['comparison']['totals']['orders'], 1)
+        self.assertIn('2 笔订单只有下单日期', ' '.join(daily['warnings']))
+        hourly = self.compared(history='2026-12-04')
+        self.assertFalse(hourly['comparison']['historyHasOrders'])
+        self.assertEqual(hourly['totals']['orders'], 0)

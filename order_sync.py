@@ -197,6 +197,14 @@ class OrderSyncStore:
                     WHERE o.record_key=order_statistics_history.record_key
                     AND o.shop_id=order_statistics_history.shop_id AND o.shop_name!='')""")
 
+            connection.execute('''CREATE TABLE IF NOT EXISTS order_sync_state (
+                id INTEGER PRIMARY KEY CHECK(id=1), succeeded_at TEXT NOT NULL)''')
+
+    @staticmethod
+    def _record_success(connection, now):
+        connection.execute('''INSERT INTO order_sync_state(id,succeeded_at) VALUES (1,?)
+            ON CONFLICT(id) DO UPDATE SET succeeded_at=MAX(succeeded_at,excluded.succeeded_at)''', (now,))
+
     @staticmethod
     def _retain_statistics(connection):
         # Retain safe order metadata before the current snapshot can be replaced.
@@ -239,6 +247,8 @@ class OrderSyncStore:
                     synced_at = excluded.synced_at
             ''', [{**row, 'syncedAt': now} for row in normalized])
             self._retain_statistics(connection)
+            if normalized or not rows:
+                self._record_success(connection, now)
         return len(normalized)
 
     def replace_snapshot(self, rows: list[dict[str, Any]]) -> int:
@@ -267,6 +277,7 @@ class OrderSyncStore:
                 )
             ''', [{**row, 'syncedAt': now} for row in normalized])
             self._retain_statistics(connection)
+            self._record_success(connection, now)
         return len(normalized)
 
     def list(self, limit: int = 1000) -> list[dict[str, Any]]:
@@ -291,5 +302,7 @@ class OrderSyncStore:
     def summary(self) -> dict[str, Any]:
         with closing(self._connect()) as connection:
             count = connection.execute('SELECT COUNT(*) FROM synced_orders').fetchone()[0]
-            last = connection.execute('SELECT MAX(synced_at) FROM synced_orders').fetchone()[0] or ''
+            last = connection.execute('''SELECT MAX(stamp) FROM (
+                SELECT MAX(synced_at) AS stamp FROM synced_orders
+                UNION ALL SELECT succeeded_at FROM order_sync_state)''').fetchone()[0] or ''
         return {'count': count, 'lastSyncedAt': last}

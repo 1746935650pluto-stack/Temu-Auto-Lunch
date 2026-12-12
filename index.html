@@ -8,7 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Inter:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=1.2.231" />
+    <link rel="stylesheet" href="./styles.css?v=1.2.234" />
   </head>
   <body>
     <div class="app-shell">
@@ -33,7 +33,7 @@
         </nav>
         <div class="sidebar-footer">
           <div class="api-state"><i id="apiStateDot"></i><span id="apiStateText">妙手接口待配置</span></div>
-          <span class="app-version" data-resource-version="1.2.231">当前版本 V1.2.231</span>
+          <span class="app-version" data-resource-version="1.2.234">当前版本 V1.2.234</span>
         </div>
       </aside>
       <div class="pane-resizer app-sidebar-resizer" id="appSidebarResizer" role="separator" aria-label="调整侧边栏宽度" aria-orientation="vertical" title="拖动调整侧边栏宽度"></div>
@@ -490,12 +490,31 @@
             <div class="publish-records-head"><div><p class="eyebrow">MIAOSHOU / READ-ONLY ORDER SYNC</p><h1 id="orderCenterTitle">订单中心 / 妙手采集箱 1</h1><p id="orderAccountDescription">对应妙手采集箱 1；只读取并保存该账号的订单，不修改或回写妙手。</p></div><button class="button primary" id="syncOrders">同步订单记录</button></div>
             <div class="order-sync-summary"><span id="orderSyncCount">本地订单 0 条</span><span id="orderLastSynced">尚未同步</span><span id="orderAutoSyncSchedule">自动同步：正在读取</span><span class="status-pill neutral" id="orderSyncStatus">正在检查接口</span><label class="order-shop-filter">店铺<select id="orderShopFilter"><option value="">全部店铺</option></select></label></div>
             <section class="statistics-data-panel order-shop-panel" aria-labelledby="orderShopTitle">
-              <div class="statistics-chart-tools"><div class="statistics-chart-heading"><h2 id="orderShopTitle">订单数 · 店铺对比</h2><p id="orderShopCaption">当前账号的店铺数据</p></div><div class="statistics-chart-controls"><label class="order-shop-metric">统计指标<select id="orderShopMetric"><option value="orders">订单数</option><option value="packages">包裹数</option><option value="quantity">已知件数</option></select></label><div class="statistics-view-switch" role="group" aria-label="店铺图表展示方式"><button type="button" class="button primary" id="orderShopBarView" aria-pressed="true" aria-controls="orderShopPlot">柱状图</button><button type="button" class="button subtle" id="orderShopPieView" aria-pressed="false" aria-controls="orderShopPlot">饼状图</button></div></div></div>
+              <div class="statistics-chart-tools">
+                <div class="statistics-chart-heading"><h2 id="orderShopTitle">订单数 · 店铺对比</h2><p id="orderShopCaption">当前账号的店铺数据</p></div>
+                <div class="statistics-chart-controls">
+                  <label class="order-shop-metric">统计指标<select id="orderShopMetric"><option value="orders">订单数</option><option value="packages">包裹数</option><option value="quantity">已知件数</option></select></label>
+                  <div class="statistics-view-switch" role="group" aria-label="订单图表展示方式">
+                    <button type="button" class="button primary" id="orderShopBarView" aria-pressed="true" aria-controls="orderShopPlot">柱状图</button>
+                    <button type="button" class="button subtle" id="orderShopTrendView" aria-pressed="false" aria-controls="orderShopPlot">趋势图</button>
+                    <button type="button" class="button subtle" id="orderShopPieView" aria-pressed="false" aria-controls="orderShopPlot">饼状图</button>
+                  </div>
+                </div>
+              </div>
               <form class="order-shop-filters" id="orderShopForm">
                 <label>开始日期<input type="date" id="orderShopStart" required /></label><span class="order-shop-separator" aria-hidden="true">—</span><label>结束日期<input type="date" id="orderShopEnd" required /></label>
-                <button class="button subtle" type="button" id="orderShopToday">今天</button><button class="button subtle" type="button" id="orderShopYesterday">昨天</button><button class="button subtle" type="button" id="orderShopWeek">近 7 天</button><button class="button primary" type="submit">查询店铺</button>
-                <div class="order-shop-summary" id="orderShopSummary"></div>
+                <button class="button subtle" type="button" id="orderShopToday">今天</button><button class="button subtle" type="button" id="orderShopYesterday">昨天</button><button class="button subtle" type="button" id="orderShopWeek">近 7 天</button><button class="button subtle" type="button" id="orderShopMonth">近 30 天</button>
+                <div class="order-shop-history-controls" id="orderShopHistoryControls">
+                  <label>历史起始日<input type="date" id="orderShopHistoryStart" aria-describedby="orderShopHistoryRange" /></label>
+                  <span id="orderShopHistoryRange" class="order-shop-history-range"></span>
+                  <button class="button subtle" type="button" id="orderShopHistoryReset" hidden>恢复默认</button>
+                </div>
+                <button class="button primary" type="submit">查询店铺</button>
               </form>
+              <div class="order-shop-comparison-line">
+                <div class="order-shop-history-legend" id="orderShopHistoryLegend" hidden><span>本期</span><span>历史同期</span></div>
+                <div class="order-shop-summary" id="orderShopSummary"></div>
+              </div>
               <p id="orderShopStatus" class="order-shop-status" role="status" aria-live="polite">选择日期后查看各店铺数据。</p>
               <div class="statistics-plot-scroll order-shop-plot" id="orderShopPlot" tabindex="0" aria-label="各店铺数据柱状图，可横向滚动"></div>
               <div class="order-shop-footer"><span>图表按已保存订单历史统计，下方展示最近同步明细。</span><p id="orderShopHint" role="status" aria-live="polite"></p></div>
@@ -788,24 +807,24 @@
     </div>
 
     <div class="toast hidden" id="toast"></div>
-    <script src="./proportion-chart.js?v=1.2.231&build=2"></script>
-    <script src="./data-statistics.js?v=1.2.231"></script>
-    <script src="./order-shop-chart.js?v=1.2.231"></script>
-    <script src="./navigation-state.js?v=1.2.231"></script>
-    <script src="./account-context.js?v=1.2.231"></script>
-  <script src="./shipping-bindings.js?v=1.2.231"></script>
-  <script src="./local-view-cache.js?v=1.2.231"></script>
-  <script src="./live-status.js?v=1.2.231"></script>
+    <script src="./proportion-chart.js?v=1.2.234&build=2"></script>
+    <script src="./data-statistics.js?v=1.2.234"></script>
+    <script src="./order-shop-chart.js?v=1.2.234"></script>
+    <script src="./navigation-state.js?v=1.2.234"></script>
+    <script src="./account-context.js?v=1.2.234"></script>
+  <script src="./shipping-bindings.js?v=1.2.234"></script>
+  <script src="./local-view-cache.js?v=1.2.234"></script>
+  <script src="./live-status.js?v=1.2.234"></script>
   <script src="./virtual-list.js?v=1.2.173"></script>
-  <script src="./diagnostics-panel.js?v=1.2.231"></script>
-  <script src="./shared-automation.js?v=1.2.231"></script>
-  <script src="./pricing-workbench.js?v=1.2.231"></script>
-  <script src="./app.js?v=1.2.231"></script>
-    <script src="./collection-sync.js?v=1.2.231"></script>
-    <script src="./automatic-tasks.js?v=1.2.231"></script>
-    <script src="./desktop-ui.js?v=1.2.231"></script>
-    <script src="./size-reference.js?v=1.2.231"></script>
-    <script src="./live-editor.js?v=1.2.231"></script>
+  <script src="./diagnostics-panel.js?v=1.2.234"></script>
+  <script src="./shared-automation.js?v=1.2.234"></script>
+  <script src="./pricing-workbench.js?v=1.2.234"></script>
+  <script src="./app.js?v=1.2.234"></script>
+    <script src="./collection-sync.js?v=1.2.234"></script>
+    <script src="./automatic-tasks.js?v=1.2.234"></script>
+    <script src="./desktop-ui.js?v=1.2.234"></script>
+    <script src="./size-reference.js?v=1.2.234"></script>
+    <script src="./live-editor.js?v=1.2.234"></script>
     <script src="./zhihou.js?v=1.2.173"></script>
   </body>
 </html>

@@ -4,6 +4,8 @@ const source=fs.readFileSync(path.join(__dirname,'..','order-shop-chart.js'),'ut
 function setup(now=null){
   const document=createDocument(),events={},requests=[],selected=[],loaded=[];
   for(const id of ['orderShopPlot','orderShopSummary','orderShopStatus','orderShopHint','orderShopStart','orderShopEnd','orderShopToday','orderShopYesterday','orderShopWeek','orderShopTitle','orderShopCaption','orderShopMetric','orderShopForm','orderShopBarView','orderShopPieView'])document.createNode(id);
+  for (const id of ['orderShopMonth', 'orderShopTrendView', 'orderShopHistoryStart', 'orderShopHistoryRange',
+    'orderShopHistoryReset', 'orderShopHistoryLegend']) document.createNode(id);
   document.createElementNS=(ns,tag)=>document.createElement(tag);document.addEventListener=(name,fn)=>events[name]=fn;
   const ClockDate=now===null?Date:class extends Date {static now(){return now;}};
   const context={document,window:{},URLSearchParams,AbortController,Date:ClockDate,fetch:(url,options)=>new Promise(resolve=>requests.push({url,options,resolve}))};
@@ -105,4 +107,77 @@ test('zero stores and unsafe-looking names remain readable text without fabricat
   assert.equal(bar.children[0].children.length,0);assert.match(bar.children[0].textContent,/<script>shop<\/script>/);
   const next=s.chart.open(1);respond(s.requests[1],{...data,shops:[]});await next;
   assert.equal(s.el('orderShopPlot').children.length,0);assert.match(s.el('orderShopHint').textContent,/暂无已保存订单/);
+});
+
+function comparisonReport() {
+  const data = report(1, 'Alpha');
+  data.start = data.end = '2026-12-12';
+  data.shops[0].history = {orders: 2, packages: 2, quantity: 8};
+  data.shops[0].currentBuckets = {0: {orders: 3, packages: 4, quantity: 2}};
+  data.shops[0].historyBuckets = {0: data.shops[0].history};
+  data.shops[1].history = {orders: 0, packages: 0, quantity: 0};
+  data.shops[1].currentBuckets = {0: {orders: 1, packages: 1, quantity: 9}};
+  data.comparison = {start: '2026-12-11', end: '2026-12-11', hourly: true, historyHasOrders: true,
+    totals: data.shops[0].history, cutoff: '2026-12-12T00:49:00+08:00',
+    buckets: [{currentStart: '2026-12-12T00:00:00+08:00', currentEnd: '2026-12-12T00:49:00+08:00',
+      historyStart: '2026-12-11T00:00:00+08:00', historyEnd: '2026-12-11T00:49:00+08:00'},
+    {currentStart: '2026-12-12T01:00:00+08:00', currentEnd: null,
+      historyStart: '2026-12-11T01:00:00+08:00', historyEnd: null}]};
+  return data;
+}
+
+test('near 30 days calculates the preceding equal period, supports a custom history start and resets', async () => {
+  const s = setup(Date.parse('2026-12-12T02:00:00Z'));
+  const initial = s.chart.open(1);
+  respond(s.requests[0], comparisonReport());
+  await initial;
+  await s.el('orderShopMonth').dispatch('click');
+  const params = () => new URL(s.requests.at(-1).url, 'http://localhost').searchParams;
+  assert.equal(params().get('start'), '2026-11-13');
+  assert.equal(params().get('end'), '2026-12-12');
+  assert.equal(params().get('compare'), '1');
+  assert.equal(s.el('orderShopHistoryStart').value, '2026-10-14');
+  assert.equal(s.el('orderShopHistoryRange').textContent, '至 2026-11-12');
+  s.el('orderShopHistoryStart').value = '2026-10-01';
+  await s.el('orderShopHistoryStart').dispatch('change');
+  assert.equal(s.requests[1].options.signal.aborted, true);
+  assert.equal(s.el('orderShopHistoryRange').textContent, '至 2026-10-30');
+  assert.equal(s.chart.ordersSynced(1), undefined);
+  await s.el('orderShopForm').dispatch('submit');
+  assert.equal(params().get('historyStart'), '2026-10-01');
+  await s.el('orderShopHistoryReset').dispatch('click');
+  assert.equal(params().has('historyStart'), false);
+  assert.equal(s.el('orderShopHistoryStart').value, '2026-10-14');
+});
+
+test('paired bars and hourly trend share the shop and metric, and future bins have no markers', async () => {
+  const s = setup(), pending = s.chart.open(1);
+  respond(s.requests[0], comparisonReport()); await pending;
+  const groups = () => s.el('orderShopPlot').querySelectorAll('g');
+  assert.equal(groups()[0].querySelectorAll('rect').length, 2);
+  assert.match(groups()[0].attrs['aria-label'], /本期 3 · 历史 2.*\+1（\+50.00%）/);
+  assert.match(groups()[1].attrs['aria-label'], /涨跌幅 —/);
+  await groups()[0].dispatch('keydown', {key: 'Enter'});
+  assert.equal(s.selected[0].shopKey, '1');
+  s.chart.selectionChanged('1');
+  assert.equal(groups().length, 1);
+  await s.el('orderShopTrendView').dispatch('click');
+  assert.equal(groups().length, 1);
+  assert.equal(s.el('orderShopPlot').querySelectorAll('circle').length, 2);
+  assert.match(groups()[0].attrs['aria-label'], /00:00–00:49 3.*00:00–00:49 2/);
+  s.el('orderShopMetric').value = 'quantity';
+  await s.el('orderShopMetric').dispatch('change');
+  assert.match(groups()[0].attrs['aria-label'], /00:00–00:49 2.*00:00–00:49 8/);
+  assert.equal(s.requests.length, 1);
+});
+
+test('missing historical period excludes the historical series and percentage', async () => {
+  const s = setup(), pending = s.chart.open(1);
+  const data = comparisonReport();
+  data.comparison.historyHasOrders = false;
+  respond(s.requests[0], data); await pending;
+  assert.match(s.el('orderShopStatus').textContent, /暂无本地订单/);
+  assert.doesNotMatch(s.el('orderShopSummary').textContent, /%/);
+  await s.el('orderShopTrendView').dispatch('click');
+  assert.equal(s.el('orderShopPlot').querySelectorAll('circle').length, 1);
 });

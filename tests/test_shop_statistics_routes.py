@@ -33,6 +33,10 @@ class ShopReportRoutes(unittest.TestCase):
                     status, body = get('accountId=2', {'X-Miaoshou-Account-Id': '1'})
                     self.assertEqual(status, 200); self.assertEqual(body['data']['accountId'], 2)
                     self.assertEqual(body['data']['shops'][0]['shopName'], 'two')
+                    status, body = get('accountId=2&compare=1&historyStart=2026-11-03')
+                    self.assertEqual(status, 200)
+                    self.assertEqual(body['data']['comparison']['start'], '2026-11-03')
+                    self.assertFalse(body['data']['comparison']['historyHasOrders'])
                     for query in ('', 'accountId=all', 'accountId=99', 'accountId=1&accountId=2', 'accountId=1&start=bad'):
                         self.assertEqual(get(query)[0], 400)
                     self.assertEqual(get('accountId=1', {'Origin': 'https://example.test'})[0], 403)
