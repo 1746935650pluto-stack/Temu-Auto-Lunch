@@ -5,8 +5,17 @@ function setup(now=null){
   const document=createDocument(),events={},requests=[],selected=[],loaded=[];
   for(const id of ['orderShopPlot','orderShopSummary','orderShopStatus','orderShopHint','orderShopStart','orderShopEnd','orderShopToday','orderShopYesterday','orderShopWeek','orderShopTitle','orderShopCaption','orderShopMetric','orderShopForm','orderShopBarView','orderShopPieView'])document.createNode(id);
   for (const id of ['orderShopMonth', 'orderShopTrendView', 'orderShopHistoryStart', 'orderShopHistoryRange',
-    'orderShopHistoryReset', 'orderShopHistoryLegend']) document.createNode(id);
-  document.createElementNS=(ns,tag)=>document.createElement(tag);document.addEventListener=(name,fn)=>events[name]=fn;
+    'orderShopHistoryReset', 'orderShopHistoryLegend', 'orderShopPlotFrame', 'orderShopTrendTooltip']) document.createNode(id);
+  const frame = document.getElementById('orderShopPlotFrame');
+  frame.getBoundingClientRect = () => ({left:20, top:100, width:500, height:270});
+  const tooltip = document.getElementById('orderShopTrendTooltip');
+  tooltip.offsetWidth = 238; tooltip.offsetHeight = 125;
+  document.createElementNS=(ns,tag)=>{
+    const node = document.createElement(tag);
+    node.getBoundingClientRect = () => ({left:50, top:130, width:40, height:180});
+    return node;
+  };
+  document.addEventListener=(name,fn)=>events[name]=fn;
   const ClockDate=now===null?Date:class extends Date {static now(){return now;}};
   const context={document,window:{},URLSearchParams,AbortController,Date:ClockDate,fetch:(url,options)=>new Promise(resolve=>requests.push({url,options,resolve}))};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'..','proportion-chart.js'),'utf8'),context);
@@ -180,4 +189,28 @@ test('missing historical period excludes the historical series and percentage', 
   assert.doesNotMatch(s.el('orderShopSummary').textContent, /%/);
   await s.el('orderShopTrendView').dispatch('click');
   assert.equal(s.el('orderShopPlot').querySelectorAll('circle').length, 1);
+});
+
+test('trend tooltip exposes both order counts, repositions, and closes without a focus rectangle', async () => {
+  const s = setup(), pending = s.chart.open(1);
+  respond(s.requests[0], comparisonReport()); await pending;
+  await s.el('orderShopTrendView').dispatch('click');
+  const [point] = s.el('orderShopPlot').querySelectorAll('g');
+  const tip = s.el('orderShopTrendTooltip');
+  assert.equal(point.attrs.class, 'order-trend-point');
+  assert.equal(point.querySelectorAll('title').length, 0);
+  await point.dispatch('mouseenter', {clientX:500, clientY:340});
+  assert.equal(tip.hidden, false);
+  assert.match(tip.textContent, /订单数本期2026-12-12.*4 单历史同期2026-12-11.*2 单.*\+100.00%/);
+  assert.ok(parseFloat(tip.style.left) + tip.offsetWidth < 500);
+  assert.ok(parseFloat(tip.style.top) + tip.offsetHeight < 270);
+  await point.dispatch('mouseleave');
+  assert.equal(tip.hidden, true);
+  await point.dispatch('focus');
+  assert.equal(tip.hidden, false);
+  await point.dispatch('keydown', {key:'Escape'});
+  assert.equal(tip.hidden, true);
+  await point.dispatch('focus');
+  await s.el('orderShopBarView').dispatch('click');
+  assert.equal(tip.hidden, true);
 });

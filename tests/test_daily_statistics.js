@@ -8,6 +8,7 @@ const source = fs.readFileSync(path.join(__dirname, '..', 'data-statistics.js'),
 function setup(clock = null, schedule = () => {}) {
   const document = createDocument(), events = {}, requests = [], opened = [];
   for (const id of ['statisticsAccount','statisticsStart','statisticsEnd','statisticsExport','statisticsRows','statisticsCards','statisticsStatus','statisticsTabs','statisticsDailyTab','statisticsOrdersTab','statisticsFilters','statisticsToday','statisticsYesterday','statisticsWeek','statisticsMetric','statisticsTable','statisticsChartPanel','statisticsChartView','statisticsPieView','statisticsTableView','statisticsChartTitle','statisticsChartLegend','statisticsChartPlot','statisticsChartHint','statisticsChartCaption']) document.createNode(id);
+  for (const id of ['statisticsMonth','statisticsHistoryStart','statisticsHistoryEnd','statisticsHistoryReset']) document.createNode(id);
   document.body = document.createElement('body');
   document.createNode('collectionContext').className = 'collection-context-bar';
   document.createElementNS = (ns, tag) => document.createElement(tag);
@@ -24,6 +25,44 @@ function setup(clock = null, schedule = () => {}) {
 const result = name => ({start:'2026-11-09',end:'2026-11-09',accounts:[{id:1,name}],rows:[{
   date:'2026-11-09',accountId:1,accountName:name,collected:3,tasks:2,saved:1,submitted:1,editFailed:0,publishFailed:0,needsInput:0,orders:4,packages:5,quantity:6,amounts:{USD:'12.30'},amountMissing:2}],
   totals:{collected:3,saved:1,submitted:1,editFailed:0,publishFailed:0,orders:4,amounts:{USD:'12.30'},amountMissing:2},warnings:[]});
+
+test('history comparison uses daily presets, previous equal length, and explicit historical dates', async () => {
+  const s = setup({now:Date.parse('2026-12-12T02:00:00Z')});
+  await s.el('statisticsMonth').dispatch('click');
+  const query = () => new URL(s.requests.at(-1).url, 'http://localhost').searchParams;
+  assert.equal(query().get('start'), '2026-11-13');
+  assert.equal(query().get('end'), '2026-12-12');
+  assert.equal(query().get('compare'), '1');
+  assert.equal(s.el('statisticsHistoryStart').value, '2026-10-14');
+  assert.equal(s.el('statisticsHistoryEnd').textContent, '至 2026-11-12');
+  s.el('statisticsHistoryStart').value = '2026-10-01';
+  await s.el('statisticsHistoryStart').dispatch('change');
+  assert.equal(s.requests[0].options.signal.aborted, true);
+  await s.el('statisticsFilters').dispatch('submit');
+  assert.equal(query().get('historyStart'), '2026-10-01');
+  assert.equal(s.el('statisticsHistoryEnd').textContent, '至 2026-10-30');
+  await s.el('statisticsHistoryReset').dispatch('click');
+  assert.equal(query().has('historyStart'), false);
+});
+
+test('daily comparisons show the matched date, historical counts and delta in cards, bars and table', async () => {
+  const s = setup();
+  const data = result('NL');
+  data.comparison = {start:'2026-11-08', end:'2026-11-08',
+    totals:{...data.totals, orders:2, saved:0},
+    rows:[{...data.rows[0], date:'2026-11-08', orders:2, saved:0}],
+    orderCoverage:{1:{firstOrderDate:'2026-11-01', lastSyncDate:'2026-11-09'}}};
+  const pending = s.window.dataStatistics.open();
+  s.requests[0].resolve({ok:true,json:async()=>({data})}); await pending;
+  assert.match(s.el('statisticsCards').children[0].textContent,/历史同期 2 · \+2（\+100.00%）/);
+  assert.match(s.el('statisticsCards').children[2].textContent,/历史同期 0 · \+1（涨跌幅 —）/);
+  const [bar] = s.el('statisticsChartPlot').querySelectorAll('g');
+  assert.equal(bar.querySelectorAll('rect').length, 2);
+  assert.match(bar.attrs['aria-label'],/历史同期 2026-11-08 2/);
+  await s.el('statisticsTableView').dispatch('click');
+  assert.match(s.el('statisticsRows').children[0].children[0].textContent,/同期 2026-11-08/);
+  assert.match(s.el('statisticsRows').children[0].children[9].textContent,/同期 2/);
+});
 
 test('initial navigation requests only today in Beijing even on a different UTC day', async () => {
   const s = setup({now: Date.parse('2026-11-12T16:15:00Z')});

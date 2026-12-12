@@ -9,7 +9,8 @@ from threading import Lock
 import time
 
 from event_archive import archive_path
-from order_statistics import BEIJING, local_day, read_orders, group_orders, package_quantities, build_shop_report
+from order_statistics import (BEIJING, local_day, order_time, read_order_snapshot, group_orders,
+                              package_quantities, build_shop_report, comparison_dates, midnight)
 
 COUNTERS = ('collected', 'tasks', 'saved', 'submitted', 'editFailed', 'publishFailed',
             'needsInput', 'orders', 'packages', 'quantity', 'quantityMissing', 'amountMissing')
@@ -47,23 +48,49 @@ def account_paths(primary, account_id):
     return (base, *(base.with_name(base.stem + f'.pool-{i}.sqlite3') for i in (2, 3)))
 
 
-def build_report(accounts, pool_path, order_path, query):
-    start, end, selected = parameters(query, accounts)
-    dates = [(start + timedelta(days=i)).isoformat() for i in range((end - start).days + 1)]
-    rows = {(a['id'], day): dict(date=day, accountId=a['id'], accountName=a['name'],
-              **dict.fromkeys(COUNTERS, 0), amounts={}) for day in dates for a in selected}
+def comparison_parameters(query, accounts):
+    keys = {'compare', 'historyStart'}
+    if any(len(query[key]) != 1 for key in keys & query.keys()):
+        raise ValueError('历史对比参数不正确')
+    compare = query.get('compare', [None])[0]
+    history_start = query.get('historyStart', [None])[0]
+    if compare not in (None, '1') or history_start is not None and (not history_start or compare != '1'):
+        raise ValueError('历史对比参数不正确')
+    start, end, selected = parameters({k: v for k, v in query.items() if k not in keys}, accounts)
+    return start, end, selected, compare == '1', history_start
+
+
+def build_report(accounts, pool_path, order_path, query, *, now=None):
+    start, end, selected, compare, history_start = comparison_parameters(query, accounts)
+    now = now or datetime.now(BEIJING).replace(microsecond=0)
+    history = comparison_dates(start, end, history_start, now.date()) if compare else None
+    ranges = [(start, end)] + ([history] if history else [])
+    span = (end - start).days
+    dates = [[(first + timedelta(days=i)).isoformat() for i in range(span + 1)] for first, _ in ranges]
+    rows = [{(a['id'], day): dict(date=day, accountId=a['id'], accountName=a['name'],
+             **dict.fromkeys(COUNTERS, 0), amounts={}) for day in days for a in selected} for days in dates]
     warnings = []
-    missing_dates = 0
+    missing_dates = missing_times = 0
     last_synced = {}
-    lower = datetime.combine(start, day_time(), BEIJING).astimezone(timezone.utc).isoformat(timespec='seconds')
-    upper = datetime.combine(end + timedelta(days=1), day_time(), BEIJING).astimezone(timezone.utc).isoformat(timespec='seconds')
+    coverage = {}
+    partial_today = bool(history and end == now.date())
+    starts = [midnight(first) for first, _ in ranges]
+    ends = [midnight(last) + timedelta(days=1) for _, last in ranges]
+    if partial_today:
+        elapsed = now - midnight(end)
+        ends = [midnight(last) + elapsed for _, last in ranges]
+    event_bounds = [tuple(d.astimezone(timezone.utc).isoformat(timespec='seconds') for d in pair)
+                    for pair in zip(starts, ends)]
+    where = ' OR '.join('(created_at>=? AND created_at<?)' for _ in event_bounds)
+    args = tuple(value for bounds in event_bounds for value in bounds)
     seen = set()
 
-    def count(account, day, metric, identity):
-        key = (account, day, metric, identity)
-        if (account, day) in rows and key not in seen:
-            seen.add(key)
-            rows[account, day][metric] += 1
+    def count(account, day, metric, identity, stamp):
+        for period, (lower, upper) in enumerate(event_bounds):
+            key = (period, account, day, metric, identity)
+            if (account, day) in rows[period] and lower <= stamp < upper and key not in seen:
+                seen.add(key)
+                rows[period][account, day][metric] += 1
 
     for account in selected:
         aid = account['id']
@@ -71,10 +98,10 @@ def build_report(accounts, pool_path, order_path, query):
             if not path.is_file():
                 continue
             with closing(reader(path)) as connection:
-                for row in connection.execute("SELECT detail_id, date(created_at,'+8 hours') AS day FROM automation_items WHERE created_at>=? AND created_at<?", (lower, upper)):
-                    count(aid, row['day'], 'collected', row['detail_id'])
-                for row in connection.execute("SELECT job_id, date(created_at,'+8 hours') AS day FROM automation_jobs WHERE created_at>=? AND created_at<?", (lower, upper)):
-                    count(aid, row['day'], 'tasks', row['job_id'])
+                for row in connection.execute(f"SELECT detail_id, created_at, date(created_at,'+8 hours') AS day FROM automation_items WHERE {where}", args):
+                    count(aid, row['day'], 'collected', row['detail_id'], row['created_at'])
+                for row in connection.execute(f"SELECT job_id, created_at, date(created_at,'+8 hours') AS day FROM automation_jobs WHERE {where}", args):
+                    count(aid, row['day'], 'tasks', row['job_id'], row['created_at'])
             for events_path in (path, archive_path(path)):
                 if not events_path.is_file():
                     continue
@@ -88,64 +115,102 @@ def build_report(accounts, pool_path, order_path, query):
                         source = connection.execute("SELECT value FROM event_archive_metadata WHERE key='source_file'").fetchall()
                         if len(source) != 1 or source[0][0] != path.name:
                             raise ValueError('历史事件归档来源不一致，统计未完成')
-                    for event in connection.execute("""SELECT DISTINCT job_id, date(created_at,'+8 hours') AS day,
+                    for event in connection.execute(f"""SELECT DISTINCT job_id, created_at, date(created_at,'+8 hours') AS day,
                         CASE WHEN step='save' AND status='done' THEN 'saved'
                              WHEN step='publish' AND status='done' THEN 'submitted'
                              WHEN step='publish' AND status IN ('failed','needs_review','interrupted') THEN 'publishFailed'
                              WHEN status IN ('failed','needs_review','interrupted') THEN 'editFailed'
                              WHEN status='needs_input' THEN 'needsInput' END AS metric
-                        FROM automation_job_events WHERE created_at>=? AND created_at<?
+                        FROM automation_job_events WHERE ({where})
                         AND (status IN ('failed','needs_review','interrupted','needs_input')
-                             OR (status='done' AND step IN ('save','publish')))""", (lower, upper)):
+                             OR (status='done' AND step IN ('save','publish')))""", args):
                         if event['metric']:
-                            count(aid, event['day'], event['metric'], event['job_id'])
+                            count(aid, event['day'], event['metric'], event['job_id'], event['created_at'])
         path = Path(order_path) if aid == 1 else Path(order_path).with_name(f'order_sync.account-{aid}.sqlite3')
-        if not path.is_file():
-            continue
-        orders = read_orders(path)
+        orders, sync = read_order_snapshot(path)
         grouped = group_orders(orders)
-        for order in orders:
-            last_synced[aid] = max(last_synced.get(aid, ''), order['synced_at'])
+        sync = max(sync, max((r['synced_at'] for r in orders), default=''))
+        if sync:
+            last_synced[aid] = sync
+        stamp = order_time(sync)
+        waiting = partial_today and (stamp is None or stamp.date() != now.date())
+        cutoff = None
+        order_ends = ends
+        if partial_today:
+            cutoff = midnight(end) if waiting else min(stamp, now)
+            duration = cutoff - midnight(end)
+            order_ends = [midnight(last) + duration for _, last in ranges]
+        earliest = None
         for packages in grouped.values():
             order = packages[-1]
-            day = local_day(order['ordered_at'])
-            if day is None:
+            raw = str(order['ordered_at']).strip()
+            ordered = order_time(raw)
+            if ordered is None:
                 missing_dates += 1
                 continue
-            target = rows.get((aid, day))
-            if target is None:
-                continue
-            target['orders'] += 1
-            target['packages'] += len(packages)
-            quantity, missing = package_quantities(packages)
-            target['quantity'] += quantity
-            target['quantityMissing'] += missing
-            try:
-                amount = Decimal(order['amount'])
-                currency = order['currency'].strip().upper()
-                if not amount.is_finite() or abs(amount) > Decimal('1e15') or not currency:
-                    raise InvalidOperation()
-                target['amounts'][currency] = target['amounts'].get(currency, Decimal(0)) + amount
-            except (InvalidOperation, ValueError):
-                target['amountMissing'] += 1
+            day = ordered.date()
+            if earliest is None or day < earliest:
+                earliest = day
+            lacked_time = False
+            for period, (first, last) in enumerate(zip(starts, order_ends)):
+                if not first <= ordered < last:
+                    continue
+                if last.time() != day_time() and day == last.date() and len(raw) == 10 and raw[4] == '-' and raw[7] == '-':
+                    lacked_time = True
+                    continue
+                target = rows[period][aid, day.isoformat()]
+                target['orders'] += 1
+                target['packages'] += len(packages)
+                quantity, missing = package_quantities(packages)
+                target['quantity'] += quantity
+                target['quantityMissing'] += missing
+                try:
+                    amount = Decimal(order['amount'])
+                    currency = order['currency'].strip().upper()
+                    if not amount.is_finite() or abs(amount) > Decimal('1e15') or not currency:
+                        raise InvalidOperation()
+                    target['amounts'][currency] = target['amounts'].get(currency, Decimal(0)) + amount
+                except (InvalidOperation, ValueError):
+                    target['amountMissing'] += 1
+            missing_times += lacked_time
+        if history:
+            coverage[aid] = {
+                'firstOrderDate': earliest.isoformat() if earliest else None,
+                'lastSyncDate': stamp.date().isoformat() if stamp else None,
+                'cutoff': cutoff.isoformat(timespec='seconds') if cutoff and not waiting else None,
+                'waitingForToday': waiting,
+            }
         if any(not order['order_no'] for order in orders):
             warnings.append(f"{account['name']}：部分记录缺少订单号，按包裹记录计单。")
     if missing_dates:
         warnings.append(f'{missing_dates} 笔订单缺少有效下单时间，未归入日期统计。')
-    totals = dict.fromkeys(COUNTERS, 0)
-    totals['amounts'] = {}
-    for row in rows.values():
-        for key in COUNTERS:
-            totals[key] += row[key]
-        for currency, amount in row['amounts'].items():
-            totals['amounts'][currency] = totals['amounts'].get(currency, Decimal(0)) + amount
-        row['amounts'] = {key: format(value, '.2f') for key, value in sorted(row['amounts'].items())}
-    totals['amounts'] = {key: format(value, '.2f') for key, value in sorted(totals['amounts'].items())}
-    return {'start': start.isoformat(), 'end': end.isoformat(), 'timezone': 'Asia/Shanghai',
+    if missing_times:
+        warnings.append(f'{missing_times} 笔订单只有下单日期，未归入未结束的时段。')
+
+    def totals_for(which):
+        totals = dict.fromkeys(COUNTERS, 0)
+        amounts = {}
+        for row in rows[which].values():
+            for key in COUNTERS:
+                totals[key] += row[key]
+            for currency, amount in row['amounts'].items():
+                amounts[currency] = amounts.get(currency, Decimal(0)) + amount
+            row['amounts'] = {key: format(value, '.2f') for key, value in sorted(row['amounts'].items())}
+        totals['amounts'] = {key: format(value, '.2f') for key, value in sorted(amounts.items())}
+        return totals
+
+    def ordered_rows(which):
+        return [rows[which][a['id'], day] for day in reversed(dates[which]) for a in selected]
+
+    report = {'start': start.isoformat(), 'end': end.isoformat(), 'timezone': 'Asia/Shanghai',
             'accounts': [{'id': a['id'], 'name': a['name']} for a in accounts],
-            'rows': [rows[a['id'], day] for day in reversed(dates) for a in selected],
-            'totals': totals, 'warnings': warnings, 'lastOrderSync': last_synced,
-            'generatedAt': datetime.now(BEIJING).isoformat(timespec='seconds')}
+            'rows': ordered_rows(0), 'totals': totals_for(0), 'warnings': warnings, 'lastOrderSync': last_synced,
+            'generatedAt': now.isoformat(timespec='seconds')}
+    if history:
+        report['comparison'] = {'start': history[0].isoformat(), 'end': history[1].isoformat(),
+                                'rows': ordered_rows(1), 'totals': totals_for(1), 'orderCoverage': coverage,
+                                'activityCutoff': now.isoformat(timespec='seconds') if partial_today else None}
+    return report
 
 
 class DailyStatistics:
@@ -163,7 +228,7 @@ class DailyStatistics:
                     del self.cache[key]
 
     def report(self, accounts, pool_path, order_path, query):
-        parameters(query, accounts)
+        comparison_parameters(query, accounts)
         key = (str(pool_path), str(order_path), tuple((a['id'], a['name']) for a in accounts),
                tuple(sorted((k, tuple(v)) for k, v in query.items())), datetime.now(BEIJING).date())
         with self.lock:
@@ -178,14 +243,7 @@ class DailyStatistics:
 
 
 def shop_report(accounts, order_path, query):
-    comparison_keys = {'compare', 'historyStart'}
-    if any(len(query[key]) != 1 for key in comparison_keys & query.keys()):
-        raise ValueError('历史对比参数不正确')
-    compare = query.get('compare', [None])[0]
-    history_start = query.get('historyStart', [None])[0]
-    if compare not in (None, '1') or history_start is not None and (not history_start or compare != '1'):
-        raise ValueError('历史对比参数不正确')
-    start, end, selected = parameters({k: v for k, v in query.items() if k not in comparison_keys}, accounts)
+    start, end, selected, compare, history_start = comparison_parameters(query, accounts)
     if query.get('accountId', ['all'])[0] == 'all' or len(selected) != 1:
         raise ValueError('请选择单个妙手账号查看店铺数据')
-    return build_shop_report(selected[0], order_path, start, end, compare=compare == '1', history_start=history_start)
+    return build_shop_report(selected[0], order_path, start, end, compare=compare, history_start=history_start)

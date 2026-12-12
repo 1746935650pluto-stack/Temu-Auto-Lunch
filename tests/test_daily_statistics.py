@@ -1,12 +1,15 @@
 from contextlib import closing
+from datetime import datetime
 import json
 from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from daily_statistics import build_report, local_day, parameters
 from order_sync import OrderSyncStore, extract_package_rows
+from order_statistics import BEIJING
 
 
 class DailyStatisticsTests(unittest.TestCase):
@@ -143,3 +146,51 @@ class DailyStatisticsTests(unittest.TestCase):
             db.execute('CREATE TABLE other(x)')
         with self.assertRaises(ValueError):
             self.report()
+
+    def test_daily_comparison_aligns_event_time_and_each_accounts_order_sync(self):
+        now = datetime(2026, 12, 12, 11, 0, tzinfo=BEIJING)
+        path = self.pool()
+        with closing(sqlite3.connect(path)) as db, db:
+            db.executemany('INSERT INTO automation_job_events VALUES (?,?,?,?,?)', [
+                (1, 'before', 'save', 'done', '2026-12-12T02:59:59+00:00'),
+                (2, 'at', 'save', 'done', '2026-12-12T03:00:00+00:00'),
+                (3, 'before', 'save', 'done', '2026-12-11T02:59:00+00:00'),
+                (4, 'after', 'save', 'done', '2026-12-11T03:01:00+00:00'),
+            ])
+        with patch('order_sync.datetime', wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 12, 12, 10, 0, tzinfo=BEIJING)
+            OrderSyncStore(self.orders).upsert([
+                self.order(1, orderTime='2026-12-12T09:59:59+08:00'),
+                self.order(2, orderTime='2026-12-12T10:01:00+08:00'),
+                self.order(3, orderTime='2026-12-11T09:50:00+08:00'),
+                self.order(4, orderTime='2026-12-11T10:00:00+08:00'),
+            ])
+            clock.now.return_value = datetime(2026, 12, 11, 17, 0, tzinfo=BEIJING)
+            OrderSyncStore(self.root/'order_sync.account-2.sqlite3').upsert([
+                self.order(5, orderTime='2026-12-11T09:00:00+08:00')])
+        report = build_report(self.accounts, self.primary, self.orders,
+                              {'compare': ['1'], 'start':['2026-12-12'], 'end':['2026-12-12']}, now=now)
+        history = report['comparison']
+        self.assertEqual(history['start'], '2026-12-11')
+        self.assertEqual((report['totals']['saved'], history['totals']['saved']), (1, 1))
+        self.assertEqual((report['totals']['orders'], history['totals']['orders']), (1, 1))
+        self.assertEqual(history['orderCoverage'][1]['cutoff'], '2026-12-12T10:00:00+08:00')
+        self.assertTrue(history['orderCoverage'][2]['waitingForToday'])
+        self.assertEqual(history['activityCutoff'], '2026-12-12T11:00:00+08:00')
+
+    def test_daily_comparison_supports_custom_thirty_days_and_preserves_account_isolation(self):
+        OrderSyncStore(self.orders).upsert([self.order(1, orderTime='2026-11-10T12:00:00+08:00')])
+        OrderSyncStore(self.root/'order_sync.account-2.sqlite3').upsert([self.order(2, orderTime='2026-11-10T12:00:00+08:00')])
+        query = {'compare':['1'],'start':['2026-11-12'],'end':['2026-12-11'],
+                 'historyStart':['2026-10-13'],'accountId':['2']}
+        report = build_report(self.accounts, self.primary, self.orders, query,
+                              now=datetime(2026, 12, 12, 10, 0, tzinfo=BEIJING))
+        history = report['comparison']
+        self.assertEqual(len(report['rows']), 30)
+        self.assertEqual(len(history['rows']), 30)
+        self.assertEqual(history['end'], '2026-11-11')
+        self.assertEqual(history['totals']['orders'], 1)
+        self.assertTrue(all(row['accountId'] == 2 for row in history['rows']))
+        self.assertIsNone(history['activityCutoff'])
+        with self.assertRaises(ValueError):
+            self.report({**query, 'historyStart':['2026-12-11']})

@@ -2,6 +2,7 @@
   'use strict';
   const el = id => document.getElementById(id);
   const labels = {orders: '订单数', packages: '包裹数', quantity: '已知件数'};
+  const units = {orders: '单', packages: '个', quantity: '件'};
   const presets = [['orderShopToday', 0, 0], ['orderShopYesterday', -1, -1],
     ['orderShopWeek', -6, 0], ['orderShopMonth', -29, 0]];
   const views = [['orderShopBarView', 'bar', '各店铺数据柱状图'], ['orderShopTrendView', 'trend', '订单历史趋势图'],
@@ -33,7 +34,44 @@
     return {delta, text: history ? `${amount}（${sign}${(Math.abs(delta) * 100 / history).toFixed(2)}%）` : `${amount}（涨跌幅 —）`};
   }
 
+  function hideTrendTooltip() {
+    el('orderShopTrendTooltip').hidden = true;
+  }
+
+  function positionTrendTooltip(clientX, clientY) {
+    const tip = el('orderShopTrendTooltip');
+    if (tip.hidden) return;
+    const bounds = el('orderShopPlotFrame').getBoundingClientRect();
+    const x = clientX - bounds.left, y = clientY - bounds.top;
+    const place = (at, size, limit) => Math.max(6, Math.min(limit - size - 6,
+      at + size + 14 <= limit ? at + 12 : at - size - 12));
+    tip.style.left = `${place(x, tip.offsetWidth, bounds.width)}px`;
+    tip.style.top = `${place(y, tip.offsetHeight, bounds.height)}px`;
+  }
+
+  function showTrendTooltip(label, metric, periods, delta, position) {
+    const tip = el('orderShopTrendTooltip');
+    const element = (tag, content, className = '') => {
+      const node = document.createElement(tag);
+      node.textContent = content;
+      if (className) node.className = className;
+      return node;
+    };
+    const rows = periods.map(([name, range, value], index) => {
+      const row = element('div', '', 'order-trend-tooltip-row' + (index ? ' is-history' : ''));
+      const period = element('span', name, 'order-trend-tooltip-period');
+      period.append(element('small', range));
+      row.append(period, element('b', value == null ? '—' : `${showNumber(value)} ${units[metric]}`));
+      return row;
+    });
+    tip.replaceChildren(element('strong', label), ...rows);
+    if (delta) tip.append(element('p', `增减 ${delta}`, 'order-trend-tooltip-delta'));
+    tip.hidden = false;
+    positionTrendTooltip(...position);
+  }
+
   function clear(message) {
+    hideTrendTooltip();
     data = null; el('orderShopPlot').replaceChildren(); el('orderShopSummary').replaceChildren();
     el('orderShopHistoryLegend').hidden = true;
     el('orderShopStatus').textContent = message; el('orderShopHint').textContent = '';
@@ -122,16 +160,29 @@
         svg.append(svgNode('text', {x: x(index), y: 244, 'text-anchor': 'middle', fill: '#64748b', 'font-size': 11}, tick));
       }
       if (point.current === null && point.history === null) return;
-      const delta = point.current != null && point.history != null ? ` · 增减 ${difference(point.current, point.history).text}` : '';
-      const caption = `本期 ${timeRange(point.currentStart, point.currentEnd)} ${showNumber(point.current)} · 历史 ${timeRange(point.historyStart, point.historyEnd)} ${showNumber(point.history)}${delta}`;
-      const group = svgNode('g', {tabindex: 0, role: 'img', 'aria-label': caption});
-      group.append(svgNode('title', {}, caption), svgNode('rect', {x: x(index) - spacing / 2, y: 40, width: spacing, height: 180, fill: 'transparent'}));
+      const delta = point.current != null && point.history != null ? difference(point.current, point.history).text : '';
+      const currentRange = timeRange(point.currentStart, point.currentEnd);
+      const historyRange = timeRange(point.historyStart, point.historyEnd);
+      const ranges = [['本期', currentRange, point.current], ['历史同期', historyRange, point.history]];
+      const caption = `${label} · 本期 ${currentRange} ${showNumber(point.current)} · 历史 ${historyRange} ${showNumber(point.history)}${delta ? ' · 增减 ' + delta : ''}`;
+      const group = svgNode('g', {tabindex: 0, role: 'img', class: 'order-trend-point', 'aria-label': caption});
+      group.append(svgNode('rect', {x: x(index) - spacing / 2, y: 40, width: spacing, height: 180, fill: 'transparent'}));
       for (const period of ['current', 'history']) {
         if (point[period] != null) group.append(svgNode('circle', {cx: x(index), cy: y(point[period]), r: 2.5, fill: colors[period]}));
       }
-      const describe = () => { el('orderShopHint').textContent = caption; };
-      group.addEventListener('mouseenter', describe);
-      group.addEventListener('focus', describe);
+      const describe = position => {
+        el('orderShopHint').textContent = caption;
+        showTrendTooltip(label, metric, ranges, delta, position);
+      };
+      group.addEventListener('mouseenter', event => describe([event.clientX, event.clientY]));
+      group.addEventListener('mousemove', event => positionTrendTooltip(event.clientX, event.clientY));
+      group.addEventListener('mouseleave', hideTrendTooltip);
+      group.addEventListener('focus', () => {
+        const box = group.getBoundingClientRect();
+        describe([box.left + box.width / 2, box.top + 20]);
+      });
+      group.addEventListener('blur', hideTrendTooltip);
+      group.addEventListener('keydown', event => { if (event.key === 'Escape') hideTrendTooltip(); });
       svg.append(group);
     });
     el('orderShopPlot').replaceChildren(svg);
@@ -139,6 +190,7 @@
       ? '悬停或聚焦查看两期对应时段和增减。' : '所选时段暂无可对比的本地订单数据。';
   }
   function render() {
+    hideTrendTooltip();
     if (!data) return;
     const metric = Object.hasOwn(labels, el('orderShopMetric').value) ? el('orderShopMetric').value : 'orders';
     const label = labels[metric];
@@ -287,7 +339,7 @@
     el('orderShopCaption').textContent = `${name || `账号 ${accountId}`} · 店铺数据`;
     return load();
   }
-  function close() { visible = false; revision += 1; controller?.abort(); data = null; catalog = []; }
+  function close() { visible = false; revision += 1; controller?.abort(); data = null; catalog = []; hideTrendTooltip(); }
   function datesChanged() {
     revision += 1;
     datesDirty = true;
@@ -298,6 +350,7 @@
   document.addEventListener('DOMContentLoaded', () => {
     el('orderShopStart').value = day(0); el('orderShopEnd').value = day(0); shortcuts();
     el('orderShopMetric').value = 'orders'; el('orderShopMetric').addEventListener('change', render);
+    el('orderShopPlot').addEventListener('scroll', hideTrendTooltip);
     chartView('bar');
     views.forEach(([id, key]) => el(id).addEventListener('click', () => chartView(key)));
     el('orderShopForm').addEventListener('submit', event => { event.preventDefault(); load(); });
