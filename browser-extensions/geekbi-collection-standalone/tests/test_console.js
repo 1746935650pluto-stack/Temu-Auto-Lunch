@@ -56,6 +56,12 @@ test('waiting verification offers resume, never sends another start, and allows 
   assert.equal(h.$('geekbiResumeVerification').hidden,false);await h.$('geekbiResumeVerification').dispatch('click');assert.equal(h.requests.some(x=>x.action==='resumeVerification'),true);assert.equal(h.requests.some(x=>x.action==='start'),false);
   await h.$('geekbiStop').dispatch('click');assert.equal(h.requests.at(-1).action,'stop');
 });
+
+test('recovering locks source and start, keeps the original target, and still permits stop',async()=>{
+  const h=setup({initialState:{status:'recovering',jobId:'refresh',target:600,intervalSeconds:4,message:'正在恢复原模板',results:[]}});await h.window.geekbiCollection.open();
+  assert.equal(h.$('geekbiSource').disabled,true);assert.equal(h.$('geekbiStart').disabled,true);assert.equal(h.$('geekbiStop').disabled,false);assert.equal(h.$('geekbiQuantity').value,'600');assert.equal(h.$('geekbiResumeVerification').hidden,true);
+  await h.$('geekbiStop').dispatch('click');assert.equal(h.requests.at(-1).action,'stop');assert.equal(h.requests.some(x=>x.action==='start'),false);
+});
 test('independent X persists and displays X through X+3, invalid inputs never start',async()=>{
   const storage=new Map([['geekbi-collection-interval-seconds','4']]),h=setup({storage});await h.window.geekbiCollection.open();assert.equal(h.$('geekbiIntervalRange').textContent,'随机间隔 4～7 秒');
   await h.$('geekbiReadCurrent').dispatch('click');

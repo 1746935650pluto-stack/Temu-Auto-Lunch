@@ -16,7 +16,7 @@ class PackageTests(unittest.TestCase):
             result=package.build(Path(folder)/'plugin.zip');self.assertTrue(result['verified'])
             with zipfile.ZipFile(result['path']) as archive:
                 self.assertEqual(len(archive.namelist()),12);self.assertNotIn('host.js',archive.namelist())
-                manifest=json.loads(archive.read('manifest.json'));self.assertEqual(manifest['version'],'1.0.0')
+                manifest=json.loads(archive.read('manifest.json'));self.assertEqual(manifest['version'],'1.0.1')
                 assets=[manifest['background']['service_worker'],manifest['action']['default_popup']]
                 for script in manifest['content_scripts']:assets+=script['js']
                 for html in ['console.html','popup.html']:

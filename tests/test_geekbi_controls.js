@@ -19,7 +19,7 @@ function setup(storage=new Map()) {
     queueMicrotask(()=>{
       if(send)return send(message,reply);
       let data;
-      if(message.action==='hello')data={version:'1.0.13',capabilities:{collectionInterval:true,randomCollectionInterval:true,collectionIntervalSpreadSeconds:3}};
+      if(message.action==='hello')data={version:'1.0.13',capabilities:{collectionInterval:true,randomCollectionInterval:true,collectionIntervalSpreadSeconds:3,stallRecoverySeconds:30}};
       else if(message.action==='tabs')data=[{id:2,title:'极鲸云商品',url:'https://www.geekbi.com/data/goods/hot-sale'}];
       else if(message.action==='templates')data=[{name:'通用',common:true}];
       else if(message.action==='applyTemplate')data={...listing,state,templateName:message.templateName};

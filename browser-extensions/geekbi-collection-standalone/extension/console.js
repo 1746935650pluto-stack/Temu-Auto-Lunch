@@ -13,7 +13,7 @@
   const labels = {success:'采集完成', failed:'采集失败', skipped:'已采集，跳过', unknown:'待核对', blocked:'已停止', processing:'正在采集'};
   const tabId = () => Number($('geekbiSource').value) || null;
   const active = () => true;
-  const busy = () => working || ['running','waitingVerification'].includes(state?.status);
+  const busy = () => working || ['running','waitingVerification','recovering'].includes(state?.status);
   function request(action, extra = {}) {
     let timeout;
     return Promise.race([
@@ -26,7 +26,7 @@
   function message(value) { $('geekbiMessage').textContent = value; }
   function controls() {
     const running = busy();
-    if(['running','waitingVerification'].includes(state?.status)) {
+    if(['running','waitingVerification','recovering'].includes(state?.status)) {
       if(Number.isInteger(state.target))$('geekbiQuantity').value=String(state.target);
       if(Number.isInteger(state.intervalSeconds))$('geekbiInterval').value=String(state.intervalSeconds);
     }
@@ -39,14 +39,14 @@
     $('geekbiQuantity').disabled = running;
     $('geekbiInterval').disabled = running;
     $('geekbiStart').disabled = running || !connected || !supportsInterval || !listing || !selected.size;
-    $('geekbiStop').disabled = !connected || !['running','waitingVerification'].includes(state?.status) || working;
+    $('geekbiStop').disabled = !connected || !['running','waitingVerification','recovering'].includes(state?.status) || working;
     $('geekbiResumeVerification').hidden=state?.status!=='waitingVerification';
     $('geekbiResumeVerification').disabled=!connected || working;
     $('geekbiSelectAll').disabled = running || !listing;
     $('geekbiSelection').textContent = listing ? `第 ${listing.page} 页 · 已选 ${selected.size} / ${listing.items.length} 件` : '等待读取商品';
     const intervalValue=$('geekbiInterval').value;
     $('geekbiIntervalRange').textContent=validInterval(intervalValue)?`随机间隔 ${Number(intervalValue)}～${Number(intervalValue)+3} 秒`:'间隔 X（秒）';
-    $('geekbiQuantityHint').textContent = '读取前自动设置 100 条/页；按新增成功件数计，已采集商品自动跳过，不足时自动翻页。填写间隔 X，每件处理结束后从 X～X+3 秒随机等待；填 0 为 0～3 秒。';
+    $('geekbiQuantityHint').textContent = '读取前自动设置 100 条/页；按新增成功件数计，已采集商品自动跳过，不足时自动翻页。填写间隔 X，每件处理结束后从 X～X+3 秒随机等待；填 0 为 0～3 秒。卡住 30 秒后刷新，并按本次选中模板恢复。';
   }
   function render() {
     const rows = $('geekbiRows'); rows.replaceChildren();
@@ -70,7 +70,7 @@
     $('geekbiSummary').textContent = `新增 ${counts.success || 0}${state?.target?' / '+state.target:''} · 失败 ${counts.failed || 0} · 跳过 ${counts.skipped || 0} · 待核对 ${(counts.unknown || 0) + (counts.blocked || 0)}` + (state?.total > 500 ? ' · 显示最近 500 条结果' : '');
     controls();
   }
-  function schedule() { clearTimeout(timer); if (active() && connected && tabId()) timer = setTimeout(refreshState, ['running','waitingVerification'].includes(state?.status) ? 1000 : 5000); }
+  function schedule() { clearTimeout(timer); if (active() && connected && tabId()) timer = setTimeout(refreshState, ['running','waitingVerification','recovering'].includes(state?.status) ? 1000 : 5000); }
   async function refreshState() {
     if (working) { schedule(); return; }
     const current = revision, query = ++stateSequence, id = tabId(); if (!id || !connected) return;
@@ -78,8 +78,8 @@
       const result = await request('status', {tabId:id});
       if (current !== revision || query !== stateSequence || id !== tabId()) return;
       const changed=result.jobId!==state?.jobId || result.status!==state?.status || result.total!==state?.total;
-      state = result; if (result.jobId && (changed || ['running','waitingVerification'].includes(result.status))) message(result.message); render();
-    } catch (error) { if (current === revision && query === stateSequence) { message(error.message); if (['running','waitingVerification'].includes(state?.status)) state = {...state, status:'needsReview'}; controls(); } }
+      state = result; if (result.jobId && (changed || ['running','waitingVerification','recovering'].includes(result.status))) message(result.message); render();
+    } catch (error) { if (current === revision && query === stateSequence) { message(error.message); if (['running','waitingVerification','recovering'].includes(state?.status)) state = {...state, status:'needsReview'}; controls(); } }
     finally { if (current === revision && query === stateSequence) schedule(); }
   }
   async function open() {
@@ -163,7 +163,7 @@
     try{window.localStorage?.setItem(intervalKey,String(intervalSeconds));}catch{}
     try{window.localStorage?.setItem(quantityKey,String(quantity));}catch{}
     ++revision; ++stateSequence; clearTimeout(timer); working = true; controls();
-    try { state = await request('start', {tabId:tabId(), options:{ids:[...selected], quantity, intervalSeconds, fingerprint:listing.fingerprint,templateName:listing.templateName,mode:listing.mode}}); message(state.message); }
+    try { state = await request('start', {tabId:tabId(), options:{ids:[...selected], quantity, intervalSeconds, fingerprint:listing.fingerprint,templateName:listing.templateName,recoveryTemplateName:$('geekbiTemplate').value,mode:listing.mode}}); message(state.message); }
     catch (error) { message(error.message + '；请刷新进度确认是否已启动'); }
     finally { working = false; render(); void refreshState(); }
   });

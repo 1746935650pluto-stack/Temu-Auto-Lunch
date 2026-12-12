@@ -45,6 +45,18 @@
   const modals = () => [...document.querySelectorAll('.arco-modal')].filter(visible);
   const collectionModal = () => modals().find(el => text(el.querySelector('.arco-modal-title')) === '一键上架');
   const captchaVisible=()=>[...document.querySelectorAll('#tCaptchaDyMainWrap, iframe[src*="captcha"], [class*="captcha-mask"]')].some(onScreen);
+  const stalled=message=>Object.assign(Error(message),{recoverable:true});
+  const otherPopup=()=>modals().some(el=>text(el.querySelector('.arco-modal-title'))!=='一键上架');
+  async function popupGate(control, includeCollection=false) {
+    let deadline=Date.now()+30000;
+    while(otherPopup() || (includeCollection && collectionModal())) {
+      if(control?.isStopping())return false;
+      if(captchaVisible()) {if(!await verificationGate(control))return false;deadline=Date.now()+30000;}
+      if(Date.now()>=deadline)throw stalled('弹窗阻塞超过 30 秒');
+      await wait(500);
+    }
+    return true;
+  }
   function blockers(allowedModal = '') {
     if (captchaVisible()) throw Error('出现安全验证，请手动完成验证后继续');
     const otherModal = modals().find(el => !['一键上架', allowedModal].includes(text(el.querySelector('.arco-modal-title'))));
@@ -93,6 +105,7 @@
   }
   async function collect(item, beforeClick, control) {
     if(!await verificationGate(control))throw Error('已在验证期间停止，未点击采集');
+    if(!await popupGate(control,true))throw Error('已停止，未点击采集');
     blockers();
     settledModal = null;
     if (collectionModal()) throw Error('请先关闭当前“一键上架”窗口，再重新开始');
@@ -114,6 +127,7 @@
       for (;;) {
       const outcome=await modalTools.until(() => {
         if(captchaVisible())return {verification:true};
+        if(otherPopup())return false;
         blockers();
         if (location.href !== listing.url) return {status:'unknown',message:'采集期间页面地址变化，结果未确认'};
         const modal = collectionModal();
@@ -131,7 +145,7 @@
           settledModal=modal; return {status:'failed',message:error};
         }
         return false;
-      }, {wait,timeout:90000,interval:350,error:'90 秒内未确认结果，请核对采集箱；未重复点击'});
+      }, {wait,timeout:30000,interval:350,error:'30 秒内未确认结果，准备刷新恢复；未重复点击'});
       if(!outcome.verification)return outcome;
       if(!await verificationGate(control,true))return {status:'unknown',message:'验证期间已停止，当前商品结果未确认'};
       if(!collectionModal()) {
@@ -140,26 +154,44 @@
       }
       // Resume observes the same pending write; it never presses the collection button again.
       }
-    } catch (error) { return {status:'unknown',message:error.message}; }
+    } catch (error) { return {status:'unknown',message:error.message,recoverable:!!error.recoverable || /30 秒内未确认结果/.test(error.message)}; }
   }
+  let recoveryOptions=null;
   const adapter = {
     wait,
     history: () => rpc('historyGet'),
     save: (id, row) => rpc('historyPut', {id, row}),
     changed: state => rpc('progress', {state}),
+    recover: async (state,control) => {
+      if(!recoveryOptions?.recoveryTemplateName)throw Error('30 秒未确认结果；请选用搜索模板后重新开始，以便刷新恢复');
+      if(captchaVisible() || verificationMessage(collectionModal()))if(!await verificationGate(control,true))throw Error('验证期间已停止');
+      if(control?.isStopping())throw Error('已停止刷新恢复');
+      if(/\/login(?:\/|$)/.test(location.pathname))throw Error('登录已失效，请先登录极鲸云');
+      await rpc('recover',{state,options:recoveryOptions,url:location.href});
+    },
     inspect: async () => { if (collectionModal()) throw Error('请先关闭当前“一键上架”窗口'); return readListing(); },
     guard: async (fingerprint,control) => {
       if(!await verificationGate(control))return;
+      if(!await popupGate(control,true))return;
       if (readListing().fingerprint !== fingerprint) throw Error('筛选、排序或商品列表已变化，请重新读取');
     },
     collect,
     closeResult: async control => {
       if(!await verificationGate(control))throw Error('验证期间已停止；成功回执已保留');
-      await modalTools.closeModal({expected:settledModal,current:collectionModal,visible,wait,blockers,label:'采集窗口',
+      if(!await popupGate(control))throw Error('已停止，成功回执已保留');
+      const deadline=Date.now()+30000;
+      try {await modalTools.closeModal({expected:settledModal,current:collectionModal,visible,wait,blockers,label:'采集窗口',
         canRetry:() => {
           const status=text(settledModal?.querySelector('.error-message, .error-text, .arco-alert-content')) || text(settledModal?.querySelector('.loading-text'));
           return status==='采集完成' || /采集失败|采集出错|商品不存在|商品已下架/.test(status);
-        }});
+        }});}catch(error){
+          if(/验证|登录|授权|已变化/.test(error.message))throw error;
+          while(Date.now()<deadline && !control?.isStopping()) {
+            if(captchaVisible())if(!await verificationGate(control))throw Error('验证期间已停止');
+            await wait(500);
+          }
+          throw stalled(error.message);
+        }
       settledModal=null;
     },
     nextPage: async (previous,control) => {
@@ -181,7 +213,7 @@
         count = stable === listing.fingerprint ? count + 1 : 1; stable = listing.fingerprint;
         if (count >= 3) return listing;
       }
-      throw Error('翻页后商品列表未稳定，已停止');
+      throw stalled('翻页后 30 秒商品列表未稳定');
     },
   };
   const listingTools=globalThis.GeekbiListingTools.createTools({visible,text,wait,blockers,readListing});
@@ -213,6 +245,18 @@
     })();
     return templateTask;
   }
+  async function launch(options) {
+          if (templateBusy || !preparedMode || options?.mode!==preparedMode || options?.fingerprint!==preparedFingerprint) throw Error('请先读取当前状态，或应用搜索模板并读取商品');
+          if(preparedMode==='template' && (!appliedTemplate || templates?.selected()!==appliedTemplate || options?.templateName!==appliedTemplate))throw Error('搜索模板已变化，请重新读取');
+          const selected=new Set(options.ids);
+          recoveryOptions={...options,recoveryTemplateName:options.recoveryTemplateName || options.templateName || '',excludeIds:options.resumeState?options.excludeIds || []:readListing().items.filter(row=>!selected.has(row.id)).map(row=>row.id)};
+          const releaseClock=await retainPageClock();
+          try {
+            const {state, task} = runner.start(options);
+            void task.catch(error => console.error('采集状态上报失败', error.message)).finally(releaseClock);
+            return state;
+          } catch(error) { releaseClock();throw error; }
+  }
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (sender.id !== chrome.runtime.id || message?.scope !== scope) return;
     (async () => {
@@ -232,21 +276,30 @@
         }
         case 'status': return runner.snapshot();
         case 'resumeVerification': {blockers();return runner.resumeVerification();}
-        case 'start': {
-          if (templateBusy || !preparedMode || message.options?.mode!==preparedMode || message.options?.fingerprint!==preparedFingerprint) throw Error('请先读取当前状态，或应用搜索模板并读取商品');
-          if(preparedMode==='template' && (!appliedTemplate || templates?.selected()!==appliedTemplate || message.options?.templateName!==appliedTemplate))throw Error('搜索模板已变化，请重新读取');
-          const releaseClock=await retainPageClock();
-          try {
-            const {state, task} = runner.start(message.options);
-            void task.catch(error => console.error('采集状态上报失败', error.message)).finally(releaseClock);
-            return state;
-          } catch(error) { releaseClock();throw error; }
-        }
+        case 'start': return launch(message.options);
         case 'stop': return runner.stop();
         default: throw Error('不支持的采集操作');
       }
     })().then(data => respond({ok: true, data}), error => respond({ok: false, error: error.message}));
     return true;
   });
+  void (async()=>{
+    let plan;
+    try {
+      plan=await rpc('sourceReady');if(!plan)return;
+      const release=await retainPageClock();
+      try {
+        await modalTools.until(()=>[...document.querySelectorAll('button')].some(el=>el.querySelector?.('.arco-icon-bookmark')),{wait,timeout:30000,error:'刷新后搜索模板入口未就绪'});
+        let listing=await useTemplates('applyTemplate',plan.options.recoveryTemplateName);
+        while(listing.page<plan.page) {
+          const next=await adapter.nextPage(listing);if(!next)throw Error('无法恢复原来的页码，未扩大商品范围');listing=next;
+        }
+        if(listing.page!==plan.page)throw Error('恢复页码不一致');
+        const excluded=new Set(plan.options.excludeIds || []);
+        preparedFingerprint=listing.fingerprint;
+        await launch({...plan.options,resumeState:plan.state,mode:'template',templateName:plan.options.recoveryTemplateName,fingerprint:listing.fingerprint,ids:listing.items.filter(row=>!excluded.has(row.id)).map(row=>row.id)});
+      }finally{release();}
+    }catch(error){if(plan)await rpc('resumeFailed',{jobId:plan.options.jobId,error:error.message}).catch(()=>{});}
+  })();
   if (location.hash === '#temu-collection-console') void rpc('openConsole').catch(() => {});
 })();

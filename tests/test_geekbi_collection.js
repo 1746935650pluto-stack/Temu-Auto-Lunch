@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const helper = path.join(__dirname, '..', 'browser-extensions', 'geekbi-collection');
+const helper = path.join(__dirname, '..', 'browser-extensions','geekbi-collection');
 const {createRunner,indexHistory,productKey} = require(path.join(helper, 'runner.js'));
 const item = id => ({id: id + ':48', goodsId: String(id), siteId: '48', title: '商品 ' + id});
 function harness(options = {}) {
@@ -12,6 +12,7 @@ function harness(options = {}) {
   const history = structuredClone(options.history || {}), clicks = [], snapshots = [], saves = [];
   const listing = () => ({items:pages[page], page:page + 1, fingerprint:'page-' + page});
   const adapter = {
+    recover:options.recover,
     random:options.random || (()=>0),
     wait:async ms=>{await options.wait?.(ms);},
     history: async () => history,
@@ -121,22 +122,26 @@ test('quantity search can pass 100 already-collected pages without a page-count 
   const h=harness({pages,history});await h.start({quantity:1}).task;assert.deepEqual(h.clicks,['105:48']);assert.equal(h.runner.snapshot().counts.skipped,104);
 });
 
-function background() {
-  const data = {local:{},session:{}}, messages = [], handlers = {};
-  let sending; const updates=[], waits=[];
+function background(initialData) {
+  const data = initialData || {local:{},session:{}}, messages = [], handlers = {};
+  let sending; const updates=[], waits=[],created=[],reloads=[];
   const storage = area => ({get:async key=>({[key]:structuredClone(data[area][key])}),set:async value=>Object.assign(data[area],structuredClone(value))});
   const chrome = {storage:{local:storage('local'),session:storage('session')}, runtime:{id:'helper',getURL:value=>'chrome-extension://helper/'+value,getManifest:()=>({version:'1.0.0'}),onMessage:{addListener:fn=>handlers.message=fn}},
-    windows:{update:async()=>{}},tabs:{get:async id=>({id,autoDiscardable:true,url:id===9?'https://evil.test/':'https://www.geekbi.com/data/goods/hot-sale'}),query:async()=>[],update:async(id,value)=>{updates.push({id,...value});},create:async()=>{},onRemoved:{addListener:fn=>handlers.removed=fn},sendMessage:async (id,msg)=>{messages.push(msg);if(sending)return sending(id,msg);return {ok:true,data:{status:'running',jobId:msg.options?.jobId}};}}};
+    windows:{update:async()=>{}},tabs:{reload:async id=>reloads.push(id),get:async id=>({id,autoDiscardable:true,url:id===9?'https://evil.test/':'https://www.geekbi.com/data/goods/hot-sale'}),query:async()=>[],update:async(id,value)=>{updates.push({id,...value});},create:async value=>{created.push(value);return{id:10,...value};},onRemoved:{addListener:fn=>handlers.removed=fn},sendMessage:async (id,msg)=>{messages.push(msg);if(sending)return sending(id,msg);return {ok:true,data:{status:'running',jobId:msg.options?.jobId}};}}};
   vm.runInNewContext(fs.readFileSync(path.join(helper,'background.js'),'utf8'),{chrome,URL,setTimeout:(fn,ms)=>{waits.push(ms);queueMicrotask(fn);},crypto:require('node:crypto').webcrypto,console});
   const host = {id:'helper',tab:{id:1,url:'http://127.0.0.1:8787/?page=collectionAutomation'}}, source = {id:'helper',tab:{id:2,url:'https://www.geekbi.com/data/goods/hot-sale'}};
   const call = (action,extra={},sender=host) => new Promise(resolve=>handlers.message({scope:'geekbi-collection-v1',action,...extra},sender,resolve));
-  return {call,host,source,data,messages,handlers,updates,waits,setSending:fn=>sending=fn};
+  return {call,host,source,data,messages,handlers,updates,waits,created,reloads,setSending:fn=>sending=fn};
 }
-test('background accepts only the local control page and its own popup', async () => {
+test('background accepts only its extension console and popup', async () => {
   const h=background(); assert.equal((await h.call('hello')).ok,true);
   assert.equal((await h.call('hello',{}, {id:'helper',tab:{id:3,url:'https://evil.test/'}})).ok,false);
   assert.equal((await h.call('hello',{}, {id:'helper',tab:{id:3,url:'http://127.0.0.1.evil.test:8787/'}})).ok,false);
   assert.equal(h.handlers.message({scope:'geekbi-collection-v1',action:'hello'},{id:'foreign'},()=>{}),undefined);
+});
+
+test('hello exposes the persisted active source for another standalone console',async()=>{
+  const h=background();await h.call('start',{tabId:2,options:{}});assert.equal((await h.call('hello')).data.activeTabId,2);
 });
 test('background rejects simultaneous starts and source tabs outside Geekbi', async () => {
   const h=background(); const replies=await Promise.all([h.call('start',{tabId:2,options:{}}),h.call('start',{tabId:3,options:{}})]);
@@ -182,8 +187,8 @@ test('a source exhausted before its target releases the worker lease',async()=>{
   await h.call('progress',{state:{jobId:first.data.jobId,status:'exhausted'}},h.source);assert.equal(h.data.session.lease,null);
 });
 
-function domAdapter({completeAfter=2, hiddenCaptcha=true, offscreenCaptcha=false, duplicates=false, closeAfter=0, closeOn=1, neverClose=false, clockFails=false, noClockAck=false, captchaAt=Infinity,captchaClearAt=Infinity,verificationAt=Infinity,verificationClearAt=Infinity,hideAt=Infinity}={}) {
-  let now=0, ticks=0, clicked=0, saved=0, show=false, adapter, listener, starts=0, closeClicks=0, closeAt=Infinity, pageTimers=0, challenge=false;
+function domAdapter({completeAfter=2, hiddenCaptcha=true, offscreenCaptcha=false, duplicates=false, closeAfter=0, closeOn=1, neverClose=false, clockFails=false, noClockAck=false, captchaAt=Infinity,captchaClearAt=Infinity,verificationAt=Infinity,verificationClearAt=Infinity,hideAt=Infinity,bootPlan=null,templateFailure=false,otherPopupAt=Infinity}={}) {
+  let now=0, ticks=0, clicked=0, saved=0, show=false, adapter, listener, starts=0, closeClicks=0, closeAt=Infinity, pageTimers=0, challenge=false;let ordinary=false;const bootCalls=[],startOptions=[],applied=[];
   const element=(value='')=>({textContent:value,getClientRects:()=>[{}],getBoundingClientRect:()=>({width:100,height:100,left:10,right:110,top:10,bottom:110}),getAttribute:()=>null});
   const open=element('打开采集箱'), loading=element('正在读取商品数据，请稍后'), close=element();
   const modal=element('正在采集 采集完成');
@@ -197,22 +202,25 @@ function domAdapter({completeAfter=2, hiddenCaptcha=true, offscreenCaptcha=false
   const pager=element();pager.querySelector=selector=>selector==='.arco-pagination-item-active'?element('1'):selector==='.arco-pagination-options .arco-select'?sizeControl:null;
   const captcha=element();if(hiddenCaptcha)captcha.getClientRects=()=>challenge?[{}]:[];
   if(offscreenCaptcha)captcha.getBoundingClientRect=()=>({width:218,height:276,left:0,right:218,top:-1000000,bottom:-999724});
+  const extraModal={...element(),querySelector:()=>element('营销弹窗')};
   const document={title:'极鲸云',querySelectorAll:selector=>{
+    if(selector==='button' && bootPlan)return[{...element('原模板'),querySelector:()=>({})}];
     if(selector==='.goods-card')return duplicates?[card,card]:[card];if(selector==='.arco-pagination' || selector==='.arco-table-pagination .arco-pagination')return[pager];
     if(selector==='.arco-select-dropdown' || selector==='.arco-spin-loading')return[];
-    if(selector==='.arco-modal')return show?[modal]:[];return[captcha];
+    if(selector==='.arco-modal')return [...(show?[modal]:[]),...(ordinary?[extraModal]:[])];return[captcha];
   }};
   const chrome={runtime:{id:'helper',onMessage:{addListener:fn=>listener=fn},sendMessage:async message=>{
-    if(message.action==='wait'){if(clockFails)throw Error('clock disconnected');now+=message.ms;ticks++;if(ticks===captchaAt)challenge=true;if(ticks>=captchaClearAt)challenge=false;if(ticks>=verificationAt && ticks<verificationClearAt)loading.textContent='操作较频繁，请完成安全验证后继续';if(ticks>=verificationClearAt && ticks<completeAfter)loading.textContent='正在读取商品数据，请稍后';if(ticks>=hideAt)show=false;if(ticks>=completeAfter)loading.textContent='采集完成';if(now>=closeAt)show=false;}
-    return {ok:true,data:message.action==='historyGet'?{'100:211':{status:'success'}}:true};
+    bootCalls.push(message);if(message.action==='wait'){if(clockFails)throw Error('clock disconnected');now+=message.ms;ticks++;if(ticks>=otherPopupAt)ordinary=true;if(ticks===captchaAt)challenge=true;if(ticks>=captchaClearAt)challenge=false;if(ticks>=verificationAt && ticks<verificationClearAt)loading.textContent='操作较频繁，请完成安全验证后继续';if(ticks>=verificationClearAt && ticks<completeAfter)loading.textContent='正在读取商品数据，请稍后';if(ticks>=hideAt)show=false;if(ticks>=completeAfter)loading.textContent='采集完成';if(now>=closeAt)show=false;}
+    return {ok:true,data:message.action==='sourceReady'?bootPlan:message.action==='historyGet'?{'100:211':{status:'success'}}:true};
   }}};
   const FakeDate={now:()=>now};
   const pageListeners=[];
   const window={addEventListener:(_,fn)=>pageListeners.push(fn),postMessage:message=>{if(message.active && !noClockAck)queueMicrotask(()=>pageListeners.forEach(fn=>fn({source:window,origin:'https://www.geekbi.com',data:{...message,source:'temu-geekbi-animation-ready'}})));}};
-  const context={chrome,document,window,crypto:require('node:crypto').webcrypto,innerWidth:1920,innerHeight:1080,location:{origin:'https://www.geekbi.com',href:'https://www.geekbi.com/data/goods/hot-sale',pathname:'/data/goods/hot-sale',hash:''},URL,Date:FakeDate,getComputedStyle:()=>({visibility:'visible'}),setTimeout:()=>{pageTimers++;throw Error('hidden page timer must not be used');},console,GeekbiCollectionRunner:{indexHistory,productKey,createRunner:a=>{adapter=a;return{busy:()=>false,snapshot:()=>({status:'idle',results:[]}),start:()=>{starts++;return{state:{status:'running'},task:Promise.resolve()};}};}}};
+  const context={chrome,document,window,crypto:require('node:crypto').webcrypto,innerWidth:1920,innerHeight:1080,location:{origin:'https://www.geekbi.com',href:'https://www.geekbi.com/data/goods/hot-sale',pathname:'/data/goods/hot-sale',hash:''},URL,Date:FakeDate,getComputedStyle:()=>({visibility:'visible'}),setTimeout:()=>{pageTimers++;throw Error('hidden page timer must not be used');},console,GeekbiCollectionRunner:{indexHistory,productKey,createRunner:a=>{adapter=a;return{busy:()=>false,snapshot:()=>({status:'idle',results:[]}),start:options=>{startOptions.push(options);starts++;return{state:{status:'running'},task:Promise.resolve()};}};}}};
   vm.runInNewContext(fs.readFileSync(path.join(helper,'templates.js'),'utf8'),context);
+  if(bootPlan)context.GeekbiSearchTemplates={createTools:()=>({selected:()=>bootPlan.options.recoveryTemplateName,apply:async name=>{if(templateFailure)throw Error('原模板不存在');applied.push(name);}})};
   vm.runInNewContext(fs.readFileSync(path.join(helper,'collector.js'),'utf8'),context);
-  return {adapter,wait:ms=>chrome.runtime.sendMessage({action:'wait',ms}),dismissCaptcha:()=>{challenge=false;},setSize:value=>size=value,stats:()=>({clicked,ticks,saved,starts,closeClicks,pageTimers,now}),hide:()=>{show=false;},replace:()=>{document.querySelectorAll=selector=>selector==='.arco-modal'?[{...modal}]:[];},beforeClick:async()=>{saved++;},call:(action,extra={})=>new Promise(resolve=>listener({scope:'geekbi-collection-v1',action,...extra},{id:'helper'},resolve))};
+  return {showOtherPopup:()=>{ordinary=true;},adapter,bootCalls,startOptions,applied,wait:ms=>chrome.runtime.sendMessage({action:'wait',ms}),dismissCaptcha:()=>{challenge=false;},setSize:value=>size=value,stats:()=>({clicked,ticks,saved,starts,closeClicks,pageTimers,now}),hide:()=>{show=false;},replace:()=>{document.querySelectorAll=selector=>selector==='.arco-modal'?[{...modal}]:[];},beforeClick:async()=>{saved++;},call:(action,extra={})=>new Promise(resolve=>listener({scope:'geekbi-collection-v1',action,...extra},{id:'helper'},resolve))};
 }
 test('DOM adapter ignores static completion step and waits for actual receipt/button', async () => {
   const h=domAdapter({completeAfter:4});const listing=await h.adapter.inspect();
@@ -412,4 +420,83 @@ test('closing only the captcha does not resume while the result still requests v
 test('stop during automatic verification monitoring preserves the unknown receipt and cancels continuation',async()=>{
   const {h,runner,receipts}=await autoVerification({captchaAt:2,completeAfter:1000},(state,runner)=>{if(state.status==='waitingVerification')runner.stop();});
   assert.equal(runner.snapshot().status,'stopped');assert.equal(h.stats().clicked,1);assert.deepEqual(receipts,['processing','unknown']);
+});
+
+test('30 second pending receipt is recoverable and the original click is never repeated',async()=>{
+  const h=domAdapter({completeAfter:1000}),listing=await h.adapter.inspect();const result=await h.adapter.collect(listing.items[0],h.beforeClick);
+  assert.equal(result.status,'unknown');assert.equal(result.recoverable,true);assert.ok(h.stats().now>=30000 && h.stats().now<31000);assert.equal(h.stats().clicked,1);
+});
+
+test('an ordinary popup blocking the queue waits thirty seconds before requesting recovery',async()=>{
+  const h=domAdapter(),listing=await h.adapter.inspect();h.showOtherPopup();
+  await assert.rejects(h.adapter.guard(listing.fingerprint),error=>error.recoverable===true && /30/.test(error.message));assert.ok(h.stats().now>=30000);assert.equal(h.stats().clicked,0);
+});
+
+test('a popup arriving after dispatch cannot cause a second click before refresh',async()=>{
+  const h=domAdapter({otherPopupAt:2,completeAfter:1000}),listing=await h.adapter.inspect();const result=await h.adapter.collect(listing.items[0],h.beforeClick);
+  assert.equal(result.status,'unknown');assert.equal(result.recoverable,true);assert.equal(h.stats().clicked,1);assert.ok(h.stats().now>=30000);
+});
+
+test('runner checkpoints unknowns, counts and handled identities instead of starting another write',async()=>{
+  let checkpoint;const h=harness({collect:async()=>({status:'unknown',recoverable:true,message:'30秒超时'}),recover:async state=>checkpoint=state});
+  await h.start().task;assert.deepEqual(h.clicks,['1:48']);assert.equal(h.history['1:48'].status,'unknown');assert.equal(checkpoint.counts.unknown,1);assert.deepEqual(checkpoint.handledIds,['1']);assert.equal(h.runner.snapshot().status,'recovering');
+  const next=harness({history:h.history});await next.start({resumeState:checkpoint,handledIds:checkpoint.handledIds,quantity:2}).task;
+  assert.deepEqual(next.clicks,['2:48','3:48']);assert.equal(next.runner.snapshot().counts.success,2);assert.equal(next.runner.snapshot().counts.unknown,1);
+});
+
+test('recovery keeps the original target, previous successes, failed exclusions and unchecked identities',async()=>{
+  const h=harness({pages:[[item(1),item(2),item(3)],[item(4)]]});
+  await h.start({quantity:3,resumeState:{counts:{success:2,failed:1,skipped:0,unknown:0,processing:0,blocked:0},results:[],total:3},handledIds:['1'],excludeIds:['2:48']}).task;
+  assert.deepEqual(h.clicks,['3:48']);assert.equal(h.runner.snapshot().counts.success,3);assert.equal(h.runner.snapshot().target,3);
+});
+
+async function pendingRecovery(h,success=2) {
+  const first=await h.call('start',{tabId:2,options:{quantity:5}});
+  const state={jobId:first.data.jobId,status:'recovering',target:5,counts:{success,unknown:1,failed:0,skipped:3,processing:0,blocked:0},sourcePage:4,results:[],handledIds:['1','2','3']};
+  const options={quantity:5,intervalSeconds:4,recoveryTemplateName:'原模板',excludeIds:['9:48']};
+  const payload={state,options,url:h.source.tab.url};return {payload,first};
+}
+
+test('refresh plan persists original template and page and survives a worker restart',async()=>{
+  const h=background(),{payload}=await pendingRecovery(h);assert.equal((await h.call('recover',payload,h.source)).ok,true);
+  await new Promise(r=>setImmediate(r));assert.deepEqual(h.reloads,[2]);
+  const restarted=background(h.data),reply=await restarted.call('sourceReady',{},restarted.source);
+  assert.equal(reply.data.options.recoveryTemplateName,'原模板');assert.equal(reply.data.options.intervalSeconds,4);assert.equal(reply.data.page,4);assert.equal(reply.data.state.counts.success,2);assert.deepEqual(Array.from(reply.data.options.excludeIds),['9:48']);
+  assert.equal((await restarted.call('status',{tabId:2})).data.status,'recovering');assert.ok(restarted.data.session.lease);
+});
+
+test('stop cancels a pending refresh plan and source readiness cannot restart collection',async()=>{
+  const h=background(),{payload}=await pendingRecovery(h);await h.call('recover',payload,h.source);await new Promise(r=>setImmediate(r));
+  const stopped=await h.call('stop',{tabId:2});assert.equal(stopped.data.status,'stopped');assert.equal((await h.call('sourceReady',{},h.source)).data,null);assert.equal(h.data.session.lease,null);
+  assert.equal(h.messages.filter(x=>x.action==='start').length,1);
+});
+
+test('recovery rejects missing templates and wrong target or tab without refreshing',async()=>{
+  const h=background(),{payload}=await pendingRecovery(h);
+  assert.equal((await h.call('recover',{...payload,options:{quantity:5}},h.source)).ok,false);
+  assert.equal((await h.call('recover',{...payload,options:{...payload.options,quantity:6}},h.source)).ok,false);
+  assert.equal((await h.call('recover',payload,{...h.source,tab:{...h.source.tab,id:3}})).ok,false);assert.deepEqual(h.reloads,[]);
+});
+
+test('only three consecutive reloads without a new success are allowed',async()=>{
+  const h=background(),{payload}=await pendingRecovery(h);
+  for(let i=0;i<3;i++){
+    assert.equal((await h.call('recover',payload,h.source)).ok,true);await new Promise(r=>setImmediate(r));
+    await h.call('progress',{state:{...payload.state,status:'running'}},h.source);
+  }
+  assert.equal((await h.call('recover',payload,h.source)).ok,false);assert.deepEqual(h.reloads,[2,2,2]);
+  payload.state.counts.success=3;assert.equal((await h.call('recover',payload,h.source)).ok,true);
+});
+
+test('new source document applies the saved template before starting the restored job',async()=>{
+  const state={status:'recovering',counts:{success:2,unknown:1},results:[]};
+  const h=domAdapter({bootPlan:{options:{jobId:'original-job',quantity:5,intervalSeconds:4,recoveryTemplateName:'原模板',handledIds:['1'],excludeIds:['9:48']},state,page:1}});
+  for(let i=0;i<10 && !h.startOptions.length;i++)await new Promise(r=>setImmediate(r));
+  assert.deepEqual(h.applied,['原模板']);assert.equal(h.startOptions.length,1);assert.equal(h.startOptions[0].jobId,'original-job');assert.equal(h.startOptions[0].quantity,5);assert.equal(h.startOptions[0].intervalSeconds,4);assert.equal(h.startOptions[0].resumeState.counts.success,2);assert.equal(h.stats().clicked,0);
+});
+
+test('a missing original template fails restoration without selecting a fallback or collecting',async()=>{
+  const h=domAdapter({bootPlan:{options:{jobId:'original-job',recoveryTemplateName:'不存在'},state:{},page:1},templateFailure:true});
+  for(let i=0;i<10 && !h.bootCalls.some(x=>x.action==='resumeFailed');i++)await new Promise(r=>setImmediate(r));
+  assert.equal(h.bootCalls.some(x=>x.action==='resumeFailed'),true);assert.equal(h.startOptions.length,0);assert.equal(h.stats().clicked,0);
 });
