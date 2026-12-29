@@ -201,3 +201,32 @@ class DraftGuardTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.pool.retry_job(self.job_id, queue_only=True, guarded=True)
 
+    def test_rotated_properties_do_not_duplicate_during_second_verification(self):
+        attr = {'pid': 3, 'refPid': 11, 'templatePid': 22, 'name': '材质',
+                'values': [{'vid': 13, 'name': '棉', 'valueUnit': ''}]}
+        original = dict(self.source, attributes=[attr])
+        self.pool.put_item(777, 'site', 0, original)
+        self.source['attributes'] = [dict(attr, templatePid=44)]
+        self.shop['attributes'] = copy.deepcopy(self.source['attributes'])
+        job = self.recover()
+        self.assertEqual(job['status'], 'ready_publish', job['message'])
+        self.assertEqual(self.pool.get_item(777)['item']['attributes'], [attr])
+        self.assertEqual([x[0] for x in self.writes], [server.HALF_SHOP_SAVE])
+        merged, changed = server.enrich_snapshot_attributes(original, self.source)
+        self.assertTrue(changed)
+        self.assertTrue(guard.unchanged_attributes(merged, self.source, self.shop))
+        merged['attributes'][0]['values'][0]['name'] = '改动'
+        self.assertFalse(guard.unchanged_attributes(merged, self.source, self.shop))
+
+    def test_second_verification_pause_is_rechecked_without_claim_or_save(self):
+        paused = self.recover(True)
+        self.assertTrue(guard.recheck_candidate(paused))
+        self.pool.retry_job(self.job_id, queue_only=True, guarded=True)
+        self.pool.start_next_queued_job()
+        with patch.object(server.time, 'sleep'), patch.object(server, 'bound_logistics', return_value={}):
+            server.run_automation_job(self.pool, self.job_id, self.vendor,
+                lambda d, mode, s: copy.deepcopy(self.source if mode=='site' else self.shop),
+                None, FakeAI(), defer_publish=True)
+        self.assertEqual([x[0] for x in self.writes], [server.HALF_SHOP_SAVE])
+        self.assertEqual(self.pool.get_job(self.job_id)['status'], 'ready_publish')
+

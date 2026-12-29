@@ -76,7 +76,7 @@ DATA_ROOT.mkdir(parents=True, exist_ok=True)
 ACCOUNT_SLOT_STORE = AccountSlotStore(DATA_ROOT / 'account_slots.sqlite3')
 # Keep a build marker adjacent to the version so an equal-length version bump
 # cannot reuse a stale timestamp-based Python bytecode cache on Windows.
-APP_VERSION = '1.2.242'
+APP_VERSION = '1.2.243'
 DAILY_STATISTICS = DailyStatistics()
 ACCOUNT_CONFIG_LOCK = RLock()
 ACCOUNT_MUTATIONS_ACTIVE = 0
@@ -1463,7 +1463,7 @@ def run_automation_job(pool: AutomationPool, job_id: str, vendor: Any, get_item:
             pool.update_job(job_id, step, 'running',
                             '妙手详情含无效尺码模板编号，已改用本地快照清理后继续保存')
         refreshed_snapshot, snapshot_changed = enrich_snapshot_attributes(staged['item'], fresh)
-        if snapshot_changed:
+        if snapshot_changed and not guarded_repair:
             pool.put_item(detail_id, staged['mode'], staged['shopId'], refreshed_snapshot)
             staged = pool.get_item(detail_id) or staged
         shops = guarded_vendor(SHOP_LIST, {'platform': 'pddkjChoice', 'site': 'PDDKJCHOICE', 'pageNo': 1, 'pageSize': 100}).get('data') or {}
@@ -1609,7 +1609,7 @@ def run_automation_job(pool: AutomationPool, job_id: str, vendor: Any, get_item:
                 refreshed = None
             if isinstance(refreshed, dict):
                 refreshed_snapshot, snapshot_changed = enrich_snapshot_attributes(staged['item'], refreshed)
-                if snapshot_changed:
+                if snapshot_changed and not guarded_repair:
                     pool.put_item(detail_id, staged['mode'], staged['shopId'], refreshed_snapshot)
                     staged = pool.get_item(detail_id) or staged
                 attribute_source['attributes'] = ((shop_item.get('attributes') or [])

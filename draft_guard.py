@@ -26,7 +26,7 @@ def is_review_candidate(row):
 
 
 def recheck_candidate(row):
-    return (row.get('available', True) and row.get('status') == 'needs_input' and row.get('step') == 'claim'
+    return (row.get('available', True) and row.get('status') == 'needs_input' and row.get('step') in ('claim', 'titles')
             and row.get('message') == MISMATCH and row.get('publishAfterSave') is False
             and not row.get('autoOverrideAttempts') and not row.get('skuPrices'))
 
@@ -35,11 +35,17 @@ def check_history(job):
     """Require the original claim receipt plus either no save or a single explicit rejection."""
     events = job.get('events') or []
     claims = []
-    guarded = False
+    guarded = checked_existing = False
     for e in events:
         if e['step'] == 'queued' and e['status'] == 'queued':
             guarded = e['message'] == GUARD
+            checked_existing = False
+        if e['step'] == 'claim' and guarded and e['status'] == 'running':
+            checked_existing = e['message'] == '已核对原始资料及未保存店铺草稿，沿用现有认领'
         if e['step'] == 'claim' and e['status'] != 'running':
+            if checked_existing and e['status'] == 'done':
+                checked_existing = False
+                continue
             if guarded and e['status'] == 'needs_input' and e['message'] == MISMATCH:
                 continue
             claims.append(e['status'])
@@ -72,7 +78,16 @@ def unchanged_attributes(snapshot, site, shop):
     if old == live:
         return True
     # Template IDs can rotate while the category, property, choices, units and order stay put.
-    if not isinstance(old, list) or not isinstance(live, list) or len(live) != len(old):
+    if not isinstance(old, list) or not isinstance(live, list) or not live:
+        return False
+    # Older workbenches appended refreshed rows to the snapshot on template rotation.
+    # Accept only exact copies of current rows alongside their unchanged predecessors.
+    if len(old) > len(live):
+        extra = len(old) - len(live)
+        if extra > len(live) or any(row not in live for row in old[-extra:]):
+            return False
+        old = old[:-extra]
+    if len(old) != len(live):
         return False
     for rows in (old, live):
         if not all(isinstance(a, dict) and a.get('pid') and a.get('refPid') and a.get('name')
