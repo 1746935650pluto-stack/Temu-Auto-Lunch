@@ -1341,6 +1341,8 @@ class AutomationPool:
         with closing(self._connect()) as connection, connection:
             connection.execute('BEGIN IMMEDIATE')
             current = self._read_job(connection, job_id)
+            if 'poolId' in expected and current:
+                current['poolId'] = self.pool_id
             if not current or current != expected:
                 raise ValueError('核查期间任务有变，未更新状态')
             draft_guard.check_timeout(current)
@@ -1370,11 +1372,13 @@ class AutomationPool:
                     SELECT 1 FROM automation_job_deletions d WHERE d.job_id = j.job_id
                 )
             """, (job_id,)).fetchone()
-            if not job or job['status'] not in {'failed', 'needs_review', 'interrupted'}:
+            if not job or (job['status'] not in {'failed', 'needs_review', 'interrupted'} and
+                           not (guarded and job['status'] == 'needs_input')):
                 raise ValueError('只有失败、需核查或中断的任务可以重试')
             if guarded:
                 current = self._read_job(connection, job_id)
-                if not queue_only or not draft_guard.is_review_candidate(current):
+                if not queue_only or not (draft_guard.is_review_candidate(current) or
+                                          (draft_guard.recheck_candidate(current) and draft_guard.requested(current))):
                     raise ValueError('任务状态已变化，无法自动核查')
                 draft_guard.check_history(current)
                 message = draft_guard.GUARD

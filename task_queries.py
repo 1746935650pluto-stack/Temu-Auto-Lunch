@@ -76,7 +76,7 @@ def job_failure_metadata(row):
         reason = '发布结果必须人工核查，批量处理不会重新发布'
     elif draft_guard.timed_out(row):
         action, reason = 'verify-save', '只回读目标店铺核对草稿，完全匹配才转待发布，不重复保存或发布'
-    elif draft_guard.is_review_candidate(row):
+    elif draft_guard.is_review_candidate(row) or draft_guard.recheck_candidate(row):
         action, reason = 'retry', '核对历史步骤与未编辑的店铺草稿，确认未保存才继续，禁止再次认领或发布'
     elif row.get('status') == 'needs_review':
         reason = '远端写入结果待核查，批量处理不会重放'

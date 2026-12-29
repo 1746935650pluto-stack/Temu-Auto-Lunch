@@ -158,3 +158,46 @@ class DraftGuardTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 guard.check_timeout(dict(job, **change))
 
+    def test_partitioned_readback_checks_pool_identity(self):
+        from partitioned_pool import PartitionedPool
+        self.history(TIMEOUT)
+        pools = PartitionedPool(self.pool, AutomationPool(self.pool.path.parent / 'other.sqlite3'), 1)
+        job = pools.get_job(self.job_id)
+        with self.assertRaises(ValueError):
+            pools.confirm_saved_draft(self.job_id, dict(job, poolId=2))
+        pools.confirm_saved_draft(self.job_id, job)
+        self.assertEqual(pools.get_job(self.job_id)['status'], 'ready_publish')
+
+    def test_only_template_pid_may_rotate(self):
+        job = self.history()
+        attr = {'pid': 3, 'refPid': 11, 'templatePid': 22, 'name': '材质',
+                'values': [{'vid': 13, 'name': '棉', 'valueUnit': ''}]}
+        old = dict(self.source, attributes=[attr])
+        current = dict(self.source, attributes=[dict(attr, templatePid=33)])
+        shop = dict(current, shopId=1234)
+        self.assertTrue(guard.verify_draft(job, old, current, shop))
+        with self.assertRaises(ValueError):
+            guard.verify_draft(job, old, old, shop)
+        for change in [dict(pid=11), dict(refPid=3), dict(name='棉'), dict(templatePid=''),
+                       dict(values=[{'vid': 14, 'name':'棉'}])]:
+            live = dict(current, attributes=[dict(attr, **change)])
+            with self.assertRaises(ValueError):
+                guard.verify_draft(job, old, live, dict(live, shopId=1234))
+
+    def test_guarded_comparison_pause_can_recheck_without_reclaim(self):
+        self.history()
+        self.pool.retry_job(self.job_id, queue_only=True, guarded=True)
+        self.pool.start_next_queued_job()
+        self.pool.pause_for_problem(self.job_id, 'claim', guard.MISMATCH)
+        paused = self.pool.get_job(self.job_id)
+        self.assertEqual(job_failure_metadata(paused)['safeBatchAction'], 'retry')
+        queued = self.pool.retry_job(self.job_id, queue_only=True, guarded=True)
+        self.assertTrue(guard.requested(queued))
+        guard.check_history(queued)
+
+    def test_plain_pause_never_qualifies_for_guarded_repair(self):
+        self.history()
+        self.pool.pause_for_problem(self.job_id, 'claim', guard.MISMATCH)
+        with self.assertRaises(ValueError):
+            self.pool.retry_job(self.job_id, queue_only=True, guarded=True)
+
