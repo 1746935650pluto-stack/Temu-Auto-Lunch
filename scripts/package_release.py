@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RELEASE_FILES = (
     'server.py', 'launcher_support.py', 'activity_stream.py', 'account_credentials.py', 'account_history.py', 'account_runtime.py',
     'account_slots.py', 'attribute_ai.py', 'attribute_defaults.py', 'automatic_tasks.py', 'automation_pool.py',
-    'automation_read_cache.py', 'automation_watchdog.py', 'collection_cache.py',
+    'automation_read_cache.py', 'automation_watchdog.py', 'collection_cache.py', 'common_recovery.py',
     'collection_people.py', 'deepseek_profiles.py', 'deepseek_efficiency.py', 'edit_scheduler.py', 'hourly_sync.py', 'item_editor.py',
     'proportion-chart.js', 'daily_statistics.py', 'data-statistics.js', 'order_statistics.py', 'order-shop-chart.js', 'navigation-state.js', 'event_archive.py', 'maintenance_service.py', 'performance_metrics.py',
     'zhihou.py', 'zhihou.js', 'order_sync.py', 'partitioned_pool.py', 'personnel_routing.py', 'shared_automation.py', 'task_queries.py',

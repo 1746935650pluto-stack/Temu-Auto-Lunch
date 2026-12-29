@@ -19,6 +19,7 @@ import time
 import uuid
 
 from item_editor import normalize_item
+from common_recovery import COMMON_DETAIL, RECOVERABLE, RecoveryReview, axis, recover
 from attribute_ai import constrained_rule, normalize_values
 from automation_read_cache import AutomationReadCache
 from activity_stream import ActivityStream
@@ -722,6 +723,9 @@ class SharedAutomation:
             return {'failureCategory': 'price_limit', 'safeBatchAction': '', 'safeBatchEligible': False,
                     'safeBatchReason': '申报价需要人工核查或调整上限，不能自动批量继续'}
         category = failure_category(row['status'], '', row['message'])
+        if category == 'common_recovery':
+            return {'failureCategory': category, 'safeBatchAction': '', 'safeBatchEligible': False,
+                    'safeBatchReason': '请人工核对原始资料及类目选项，不能自动批量继续'}
         if category == 'unknown' and copy and self._is_definite_create_rejection(copy['message']):
             category = failure_category(row['status'], '', copy['message'])
         # A persisted reservation precedes every create request. No reservation,
@@ -849,6 +853,9 @@ class SharedAutomation:
                    and c['target_id'] == ref['detailId'] for c in copies):
                 raise ValueError('该商品是共享池已管理的目标副本，请选择原商品')
             template_issues = template_preflight(staged['item'], site)
+            # Preview stays local. Only defer checks that the source box can resolve.
+            recoverable = bool(template_issues and set(template_issues) <= RECOVERABLE
+                               and self._common_id(source['scope'], ref['detailId']))
             targets = manual
             person = resolve_person(source['id'], ref['detailId'], source['scope'])['personId']
             if mode == 'personnel':
@@ -874,7 +881,7 @@ class SharedAutomation:
                 if site not in {str(s['key']) for s in groups[account['id']]['sites']}:
                     skipped.append({**ref, **target, 'reason': f'目标账号不支持站点 {site}'})
                     continue
-                if account['id'] != source['id'] and template_issues:
+                if account['id'] != source['id'] and template_issues and not recoverable:
                     skipped.append({**ref, **target, 'reason': '导入模板预检未通过：' + '；'.join(template_issues)})
                     continue
                 copy = next((c for c in copies if c['source_scope'] == source['scope'] and c['source_id'] == ref['detailId']
@@ -906,6 +913,7 @@ class SharedAutomation:
                     'priceLimit': body.get('priceLimit', '') if price_mode == 'source_multiplier' else '',
                     'priceLimitIssue': price_limit_issue,
                     'priceOffset': body.get('priceOffset', '0'),
+                    'recoverBeforeCopy': recoverable and source['id'] != target_id and not copy,
                     'needsCopy': source['id'] != target_id and not (copy and copy['target_id'])})
         plan = {'transfers': transfers, 'skipped': skipped,
                 'copyCount': sum(r['needsCopy'] and not r['priceLimitIssue'] for r in transfers),
@@ -998,6 +1006,129 @@ class SharedAutomation:
                     source.setdefault('attributes', []).append({'name': fact['name'], 'values': [{'name': fact['value']}]})
                     names.add(fact['name'])
         return source
+
+    def _common_id(self, scope, detail_id):
+        cache = getattr(self.b, 'collection_read_cache', None)
+        return cache().common_detail_id(scope, detail_id) if cache else None
+
+    def _public_detail(self, account, scope, detail_id, common_id):
+        if not common_id:
+            return None
+        self.check_account(account, scope)
+
+        def read():
+            result = self.b.miao_request(lambda: self.worker(account)._vendor(
+                COMMON_DETAIL, {'commonCollectBoxDetailId': common_id}), account)
+            public = (result.get('data') or {}).get('editCommonCollectBoxDetail')
+            if not isinstance(public, dict) or str(public.get('commonCollectBoxDetailId')) != str(common_id):
+                raise RecoveryReview('公共商品 ID 与源商品关联不一致，请刷新源采集箱')
+            return public
+
+        try:
+            public = self.source_reads.get((scope, detail_id, COMMON_DETAIL, common_id), read,
+                                           ttl=10, valid=lambda value: bool(value.get('skuMap')))
+        except RuntimeError as exc:
+            raise RecoveryReview('公共详情读取失败，请检查源账号权限或稍后重试') from exc
+        self.check_account(account, scope)
+        if self._common_id(scope, detail_id) != common_id:
+            raise RecoveryReview('源商品关联已变化，请重新核对')
+        return public
+
+    def recovery_context(self, account, job_id, detail_id):
+        """Follow the persisted origin, never look up a copy under another account."""
+        with reader(self.path) as db:
+            row = db.execute('''SELECT o.*, t.payload FROM shared_job_origins o
+                LEFT JOIN shared_transfer_jobs j ON j.job_id=o.job_id AND j.account_id=o.account_id
+                LEFT JOIN shared_transfers t ON t.transfer_id=j.transfer_id
+                WHERE o.account_id=? AND o.job_id=?''', (account, job_id)).fetchone()
+            if row:
+                self.check_account(account, row['target_scope'])
+                return row['source_account'], row['source_scope'], row['source_id'], json.loads(row['payload'] or '{}')
+            copy = db.execute("""SELECT * FROM shared_copies WHERE target_account=? AND target_id=?
+                                 AND status='ready'""", (account, detail_id)).fetchall()
+        if copy:
+            if len(copy) != 1:
+                raise RecoveryReview('存在多个来源，请人工核对')
+            self.check_account(account, copy[0]['target_scope'])
+            return copy[0]['source_account'], copy[0]['source_scope'], copy[0]['source_id'], {}
+        return account, self.scope(account), detail_id, {}
+
+    def recovery_prices(self, item, transfer):
+        mode = transfer.get('priceMode')
+        try:
+            if mode == 'source_multiplier':
+                multiplier = transfer['priceMultiplier']
+                if transfer.get('priceLimit') not in (None, ''):
+                    issue = self.b._automation_source_price_limit_issue(item, multiplier, transfer['priceLimit'])
+                    if issue:
+                        raise ValueError(issue)
+                return self.b._source_sku_price_multiplier_declarations(item, multiplier)
+            if mode == 'source_add':
+                return self.b._source_sku_price_add_declarations(item, transfer['priceOffset'])
+            return {}
+        except (KeyError, ValueError) as exc:
+            if str(exc).startswith('申报价超过上限：'):
+                raise
+            raise RecoveryReview('无法按任务的原价规则计算全部 SKU，请人工核对') from exc
+
+    def recover_shop(self, account, job_id, item, data, sku_prices, platform_source):
+        source, scope, source_id, transfer = self.recovery_context(account, job_id, item['detailId'])
+
+        def lookup():
+            common_id = self._common_id(scope, source_id)
+            return self._public_detail(source, scope, source_id, common_id)
+
+        draft, notes = recover(item, data, lookup, platform_source=platform_source)
+        if set(draft['skuMap']) != set(item['skuMap']):
+            prices = self.recovery_prices(draft, transfer)
+            if sku_prices and not prices:
+                raise RecoveryReview('缺少原任务的逐 SKU 定价规则，不能套用统一价格')
+            sku_prices = prices
+        elif transfer.get('recoveredStock') and not set(transfer['recoveredStock']).issubset(draft['skuMap']):
+            raise RecoveryReview('目标店铺返回的 SKU 键与已恢复的原始组合不一致')
+        return draft, notes, sku_prices, transfer.get('recoveredStock', {})
+
+    def _recover_copy(self, raw, transfer):
+        account, scope, detail_id = transfer['sourceAccountId'], transfer['sourceScope'], transfer['detailId']
+        common_id = self._common_id(scope, detail_id)
+        if not common_id:
+            if transfer.get('recoverBeforeCopy') or any(
+                    axis(g) and not g.get('values') for g in raw.get('saleAttributes') or []):
+                raise RecoveryReview('公共采集箱关联已失效，请先刷新源账号采集箱')
+            return raw
+        target = transfer['targetAccountId']
+        data = self.b.miao_request(lambda: self.worker(target, transfer)._vendor(
+            self.b.HALF_CATEGORY_ATTRIBUTE_RULES, {'cid': raw['cid']}), target).get('data') or {}
+        draft, notes = recover(raw, data, lambda: self._public_detail(account, scope, detail_id, common_id),
+                               apparel=_is_apparel_payload(raw))
+        if set(draft['skuMap']) != set(raw['skuMap']):
+            # Check the original price ceiling before making a remote reservation.
+            self.recovery_prices(draft, transfer)
+            transfer['recoveredStock'] = {key: sku['stock'] for key, sku in draft['skuMap'].items()
+                                          if 'stock' in sku}
+        if notes:
+            transfer.setdefault('preparationNotes', []).append('公共采集箱补全：' + '；'.join(notes))
+        return draft
+
+    @staticmethod
+    def _copy_record(item, transfer, restored):
+        # Recovery metadata belongs to the local reservation, never the API.
+        if restored:
+            return encoded({**item, '_publicRecovery': True, '_recoveredStock': transfer['recoveredStock']})
+        return encoded(item)
+
+    def _copy_draft(self, source, transfer):
+        raw = self._recover_copy(source, transfer)
+        restored = set(raw['skuMap']) != set(source['skuMap'])
+        item = create_copy_payload(raw, transfer['shopIds'], transfer['site'])
+        if restored and raw.get('sizeAttributeValueGroupId'):
+            item['sizeAttributeValueGroupId'] = raw['sizeAttributeValueGroupId']
+        issues = template_preflight(item, transfer['site'])
+        if issues:
+            if set(issues) <= RECOVERABLE:
+                raise RecoveryReview('；'.join(issues))
+            raise ValueError('导入模板预检未通过：' + '；'.join(issues))
+        return raw, item, restored
 
     def _prepare_copy_attributes(self, raw, item, transfer, required_by_vendor=False):
         source = self._source_with_evidence(raw, transfer)
@@ -1139,16 +1270,13 @@ class SharedAutomation:
             raise ValueError('创建结果无法确认，请填写目标商品 ID 核对关联；系统不会自动再次创建')
         source, target = transfer['sourceAccountId'], transfer['targetAccountId']
         raw = self.worker(source, transfer)._get_item(transfer['detailId'], 'site')
-        item = create_copy_payload(raw, transfer['shopIds'], transfer['site'])
-        issues = template_preflight(item, transfer['site'])
-        if issues:
-            raise ValueError('导入模板预检未通过：' + '；'.join(issues))
+        raw, item, restored = self._copy_draft(raw, transfer)
         self._prepare_copy_attributes(raw, item, transfer, '产品属性【包含的组件】' in copy['message'])
         self._prepare_copy_logistics(item, transfer)
         def restart(connection):
             claimed = connection.execute("""UPDATE shared_copies SET expected=?,status='creating',message=?
                 WHERE copy_key=? AND status='needs_review' AND message=? AND expected IS ?""",
-                (encoded(item), '已补齐明确的源资料校验项，正在重新创建',
+                (self._copy_record(item, transfer, restored), '已补齐明确的源资料校验项，正在重新创建',
                  copy['copy_key'], copy['message'], copy['expected'])).rowcount
             if claimed != 1:
                 raise ValueError('副本状态已变化或已有任务正在处理，未重复创建；请刷新核查')
@@ -1178,6 +1306,9 @@ class SharedAutomation:
         with self.db() as connection:
             row = connection.execute('SELECT * FROM shared_copies WHERE copy_key=?', (key,)).fetchone()
         if row and row['status'] == 'ready':
+            expected = json.loads(row['expected'] or '{}')
+            if expected.get('_publicRecovery'):
+                transfer['recoveredStock'] = expected.get('_recoveredStock', {})
             # Read the existing copy; never overwrite it from the source snapshot.
             self.worker(target, transfer)._get_item(row['target_id'], 'site')
             return row['target_id']
@@ -1192,15 +1323,12 @@ class SharedAutomation:
         if row and row['status'] in {'creating', 'needs_review'}:
             raise ValueError('副本创建结果待核查；请填写目标商品 ID 核对关联，不会自动再次创建')
         raw = self.worker(source, transfer)._get_source_item(transfer['detailId'], 'site')
-        item = create_copy_payload(raw, transfer['shopIds'], transfer['site'])
-        issues = template_preflight(item, transfer['site'])
-        if issues:
-            raise ValueError('导入模板预检未通过：' + '；'.join(issues))
+        raw, item, restored = self._copy_draft(raw, transfer)
         self._prepare_copy_attributes(raw, item, transfer)
         self._prepare_copy_logistics(item, transfer)
         with self.db() as connection:
             reserved = connection.execute('''INSERT OR IGNORE INTO shared_copies VALUES (?,?,?,?,?,?,NULL,'creating',?,'')''',
-                (key, source, transfer['sourceScope'], transfer['detailId'], target, transfer['targetScope'], encoded(item)))
+                (key, source, transfer['sourceScope'], transfer['detailId'], target, transfer['targetScope'], self._copy_record(item, transfer, restored)))
             claimed = reserved.rowcount == 1
         if not claimed:
             # Another connection reserved this copy while the source was read.
@@ -1241,7 +1369,7 @@ class SharedAutomation:
                 return
             limited_source = source
         target_id = self._ensure_copy(transfer)
-        if transfer.get('preparationNotes'):
+        if transfer.get('preparationNotes') or transfer.get('recoveredStock'):
             with self.db() as connection:
                 connection.execute('UPDATE shared_transfers SET payload=? WHERE transfer_id=?',
                                    (encoded(transfer), row['transfer_id']))
@@ -1267,7 +1395,16 @@ class SharedAutomation:
                     prices = self.b._source_sku_price_multiplier_declarations(source['item'],
                         self.b._normalize_automation_price_multiplier(transfer['priceMultiplier']))
                 if set(prices) != set(staged['item'].get('skuMap', {})):
-                    raise ValueError('目标副本 SKU 与源商品不一致，不能套用原始价格，请人工核查')
+                    # A confirmed copy can have a larger SKU set than the original
+                    # snapshot. Use only its frozen pre-create rows for pricing.
+                    with reader(self.path) as db:
+                        copy = db.execute('''SELECT expected FROM shared_copies WHERE source_scope=?
+                            AND source_id=? AND target_scope=? AND target_id=? AND status='ready' ''',
+                            (transfer['sourceScope'], transfer['detailId'], transfer['targetScope'], target_id)).fetchone()
+                    expected = json.loads(copy['expected'] or '{}') if copy else {}
+                    if not expected.get('_publicRecovery') or set(expected.get('skuMap', {})) != set(staged['item']['skuMap']):
+                        raise RecoveryReview('目标副本 SKU 与源商品不一致，不能套用原始价格，请人工核查')
+                    prices = self.recovery_prices(expected, transfer)
                 price = next(iter(prices.values()))
             else:
                 price = self.b._randomize_automation_price(self.b._normalize_automation_price(transfer['price']))
@@ -1491,7 +1628,8 @@ class SharedAutomation:
                                    (target_id, copy['copy_key']))
                 connection.execute("""UPDATE shared_transfers SET status='queued',message='已确认目标副本，正在自动继续处理',updated=?
                     WHERE status='needs_review' AND message NOT LIKE '申报价超过上限：%'
-                      AND message NOT LIKE '申报价上限检查无法完成：%' AND json_extract(payload,'$.sourceScope')=?
+                      AND message NOT LIKE '申报价上限检查无法完成：%' AND message NOT LIKE '公共采集箱待核对：%'
+                      AND json_extract(payload,'$.sourceScope')=?
                       AND json_extract(payload,'$.detailId')=? AND json_extract(payload,'$.targetScope')=?""",
                                    (time.time(), copy['source_scope'], copy['source_id'], copy['target_scope']))
             # A copy reservation is written before its remote create request.
@@ -1541,7 +1679,8 @@ class SharedAutomation:
                  AND c.source_id=json_extract(t.payload,'$.detailId')
                  AND c.target_scope=json_extract(t.payload,'$.targetScope')
                 WHERE t.status='needs_review' AND t.message NOT LIKE '申报价超过上限：%'
-                  AND t.message NOT LIKE '申报价上限检查无法完成：%' AND c.status='needs_review'"""))
+                  AND t.message NOT LIKE '申报价上限检查无法完成：%'
+                  AND t.message NOT LIKE '公共采集箱待核对：%' AND c.status='needs_review'"""))
             for row in size_chart_rejections:
                 if not self._is_repairable_size_chart_rejection(row['message']):
                     continue

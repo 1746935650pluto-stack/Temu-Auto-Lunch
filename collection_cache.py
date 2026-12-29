@@ -81,6 +81,19 @@ class CollectionReadCache:
     def _connect_reader(self):
         return sqlite3.connect(Path(self.path).resolve().as_uri() + '?mode=ro', uri=True, timeout=10)
 
+    def common_detail_id(self, scope, detail_id):
+        # Platform ids and public box ids have independent namespaces.
+        with closing(self._connect_reader()) as db:
+            row = db.execute('SELECT payload FROM collection_cached_rows WHERE scope=? AND detail_id=?',
+                             (scope, str(detail_id))).fetchone()
+        if not row:
+            return None
+        data = json.loads(row[0])
+        value = str(data.get('commonCollectBoxDetailId') or '')
+        if str(data.get('collectBoxDetailId')) == str(detail_id) and value.isdigit() and int(value) > 0:
+            return int(value)
+        return None
+
     def _read(self, scope, key):
         with closing(self._connect()) as db:
             row = db.execute('SELECT payload, checked_at FROM collection_read_cache WHERE scope=? AND cache_key=?',

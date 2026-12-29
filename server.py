@@ -54,6 +54,7 @@ from collection_people import CollectionPeople, PersonnelStore, collector_id
 from collection_cache import CollectionReadCache
 from personnel_routing import personnel_targets
 from shared_automation import SharedAutomation
+from common_recovery import RecoveryReview
 from maintenance_service import MaintenanceError, MaintenanceService
 from attribute_ai import (AttributeInferenceError, category_path, complete_attributes,
                           hydrate_attributes_from_source, missing_attributes, missing_from_error)
@@ -74,7 +75,7 @@ DATA_ROOT.mkdir(parents=True, exist_ok=True)
 ACCOUNT_SLOT_STORE = AccountSlotStore(DATA_ROOT / 'account_slots.sqlite3')
 # Keep a build marker adjacent to the version so an equal-length version bump
 # cannot reuse a stale timestamp-based Python bytecode cache on Windows.
-APP_VERSION = '1.2.237'
+APP_VERSION = '1.2.239'
 DAILY_STATISTICS = DailyStatistics()
 ACCOUNT_CONFIG_LOCK = RLock()
 ACCOUNT_MUTATIONS_ACTIVE = 0
@@ -1509,6 +1510,25 @@ def run_automation_job(pool: AutomationPool, job_id: str, vendor: Any, get_item:
         except ValueError as error:
             raise AttributeInferenceError(str(error)) from error
         attribute_data = guarded_vendor(HALF_CATEGORY_ATTRIBUTE_RULES, {'cid': prepared['cid']}).get('data') or {}
+        service = SHARED_SERVICES.get(pool.path.parent / 'shared_automation.sqlite3')
+        if service is not None:
+            ensure_active()
+            account = getattr(pool, 'account_id', None) or 1
+            before_keys = set(prepared['skuMap'])
+            prepared, notes, sku_prices, restored_stock = service.recover_shop(
+                account, job_id, prepared, attribute_data, sku_prices, fresh)
+            ensure_active()
+            if before_keys != set(prepared['skuMap']):
+                restored_stock = {}
+                for key, sku in prepared['skuMap'].items():
+                    sku['price'] = sku_prices[key] if sku_prices else price
+                    if 'stock' in sku:
+                        restored_stock[key] = sku.pop('stock')
+            for key, stock in restored_stock.items():
+                if key in prepared['skuMap']:
+                    prepared['skuMap'][key]['siteAndWarehouseIdAndStockMap'][site][warehouse_id] = min(1000, stock)
+            if notes:
+                pool.update_job(job_id, step, 'running', '公共采集箱补全：' + '；'.join(notes))
         fixed_specs = fill_empty_sale_options(prepared, attribute_data.get('saleAttributeRules') or [])
         if fixed_specs:
             pool.update_job(job_id, step, 'running', '已按类目允许选项补齐空规格：' + '、'.join(fixed_specs) + '；保留所有 SKU 数据')
@@ -1635,12 +1655,14 @@ def run_automation_job(pool: AutomationPool, job_id: str, vendor: Any, get_item:
         pool.update_job(job_id, 'complete', 'done', '自动处理完成：发布任务已提交妙手')
     except AutomationJobCanceled:
         return
+    except RecoveryReview as error:
+        pool.pause_for_problem(job_id, step, str(error))
     except AutomationClaimPending as error:
         pool.update_job(job_id, 'claim', 'needs_review', str(error))
     except AttributeInferenceError as error:
         pool.update_job(job_id, step, 'needs_review', f'{error}；未发布，请编辑商品补充资料后重试')
     except Exception as error:
-        if not wrote_remote:
+        if not wrote_remote or (step == 'prepare' and str(error).startswith('申报价超过上限：')):
             pool.pause_for_problem(job_id, step, str(error))
         elif (step == 'save' and not has_unknown_write_outcome(error) and auto_override_attempt < 1
               and pool.begin_auto_override(job_id, step, str(error))):

@@ -925,7 +925,7 @@
     if (state.modal !== dialog) return;
     dialog.message.textContent = `将创建 ${plan.copyCount} 个副本、${plan.taskCount} 个保存任务，${plan.priceLimitCount || 0} 个超限或价格待核查的商品／店铺组合保留待处理，跳过 ${plan.skipped.length} 个组合。`;
     if (plan.copyCount) dialog.content.append(element('p', '确认后自动核对并补齐属性、复制到目标账号、认领店铺、编辑保存，完成后进入待发布队列。源商品不修改，不会自动发布；资料无法确认或创建结果不明时安全暂停。'));
-    for (const row of plan.transfers) dialog.content.append(element('p', `${name(row.sourceAccountId)} / ${row.detailId}「${row.title}」 → ${row.shopIds.map(id => shopName(row.targetAccountId,id)).join('、')}（${row.priceLimitIssue || (row.needsCopy ? '创建副本' : '复用商品')}）`));
+    for (const row of plan.transfers) dialog.content.append(element('p', `${name(row.sourceAccountId)} / ${row.detailId}「${row.title}」 → ${row.shopIds.map(id => shopName(row.targetAccountId,id)).join('、')}（${row.priceLimitIssue || (row.recoverBeforeCopy ? '先核对公共采集箱规格，匹配后创建副本' : row.needsCopy ? '创建副本' : '复用商品')}）`));
     for (const row of plan.skipped) dialog.content.append(element('p', `跳过 ${name(row.sourceAccountId)} / ${row.detailId}：${row.reason}`, 'shared-error'));
     const submit = button('确认分配并提交待发布队列', async () => {
       const data = await api('run', {previewId:plan.previewId, confirmation:'SAVE_SHARED_AUTOMATION_BATCH'});
@@ -1492,7 +1492,7 @@
       personField.append(personHint);node.append(personField);
       content.append(field('来源采集箱',source),field('搜索商品',keyword),
         field('具体状态',select(prefix+'Status',[['','本组全部状态'],...taskGroups[state.jobs.group].statuses.map(s=>[s,statusName(s)])])));
-      content.append(field('问题类型',select(prefix+'Failure',[['','全部问题'],['template','运费模板 / 仓库'],['size_chart','尺码表'],['attributes','商品属性'],['database','数据库占用'],['transient','限流 / 超时'],['price_limit','申报价超上限'],['unknown','其他待核查']])));
+      content.append(field('问题类型',select(prefix+'Failure',[['','全部问题'],['template','运费模板 / 仓库'],['common_recovery','公共采集箱待核对'],['size_chart','尺码表'],['attributes','商品属性'],['database','数据库占用'],['transient','限流 / 超时'],['price_limit','申报价超上限'],['unknown','其他待核查']])));
       node.append(more,shopHint,content);
     }
     node.append(field('自动化池',select(prefix+'Partition',[['','三个池汇总'],['1','池 1（原池）'],['2','池 2'],['3','池 3（新增）']])));
@@ -1599,7 +1599,7 @@
     tasks.append(tabs,loadState,toolbar('jobs'),heading);
     const categories=element('div','','shared-failure-categories'); categories.id='sharedFailureCategories';
     categories.setAttribute('role','group'); categories.setAttribute('aria-label','按问题类型筛选');
-    for (const [key,label] of [['','全部问题'],['price_limit','申报价超上限'],['template','运费模板 / 仓库'],['size_chart','尺码表'],['attributes','商品属性'],['database','数据库占用'],['transient','限流 / 超时'],['unknown','其他待核查']]) {
+    for (const [key,label] of [['','全部问题'],['price_limit','申报价超上限'],['template','运费模板 / 仓库'],['common_recovery','公共采集箱待核对'],['size_chart','尺码表'],['attributes','商品属性'],['database','数据库占用'],['transient','限流 / 超时'],['unknown','其他待核查']]) {
       const choice=button(label,async()=>{
         $('sharedJobsFailure').value=key;state.jobs.page=1;state.jobs.selected.clear();
         updateMoreFilters();updateCount('jobs');updateTaskControls();await refresh('jobs');
