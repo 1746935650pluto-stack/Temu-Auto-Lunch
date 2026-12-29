@@ -1218,6 +1218,13 @@
         }, true));
       return;
     }
+    if (row.safeBatchEligible && row.failureCategory === 'size_chart' && /尺码表模板不存在/.test(row.message || '')) {
+      dialog.content.append(element('p','将检查目标采集箱和尺码模板。只保留原商品测量值，发现疑似副本、缺少匹配模板或资料不完整时停止。'),
+        button('核对模板并继续保存', async () => {
+          await api('resume-transfer',{transferId:row.transfer_id,confirmation:'RESUME_SHARED_TO_QUEUE'});
+          dialog.overlay.remove(); state.modal=null; await refresh('jobs');
+        }, true));
+    }
     const target = input('', row.target_id || '', 'number');
     const sizeChartValidation = /groupIdAndValueMap.*(?:必填|required)/i.test(row.message || '');
     const canDirectResubmit = /产品属性【.+】必填|承诺发货时效错误|英文标题不能超过250个字符/.test(row.message || '') || sizeChartValidation;
@@ -1492,7 +1499,7 @@
       personField.append(personHint);node.append(personField);
       content.append(field('来源采集箱',source),field('搜索商品',keyword),
         field('具体状态',select(prefix+'Status',[['','本组全部状态'],...taskGroups[state.jobs.group].statuses.map(s=>[s,statusName(s)])])));
-      content.append(field('问题类型',select(prefix+'Failure',[['','全部问题'],['template','运费模板 / 仓库'],['common_recovery','公共采集箱待核对'],['size_chart','尺码表'],['attributes','商品属性'],['database','数据库占用'],['transient','限流 / 超时'],['price_limit','申报价超上限'],['unknown','其他待核查']])));
+      content.append(field('问题类型',select(prefix+'Failure',[['','全部问题'],['template','运费模板 / 仓库'],['common_recovery','公共采集箱待核对'],['size_chart','尺码表'],['title_service','标题生成服务'],['attributes','商品属性'],['database','数据库占用'],['transient','限流 / 超时'],['price_limit','申报价超上限'],['unknown','其他待核查']])));
       node.append(more,shopHint,content);
     }
     node.append(field('自动化池',select(prefix+'Partition',[['','三个池汇总'],['1','池 1（原池）'],['2','池 2'],['3','池 3（新增）']])));
@@ -1599,7 +1606,7 @@
     tasks.append(tabs,loadState,toolbar('jobs'),heading);
     const categories=element('div','','shared-failure-categories'); categories.id='sharedFailureCategories';
     categories.setAttribute('role','group'); categories.setAttribute('aria-label','按问题类型筛选');
-    for (const [key,label] of [['','全部问题'],['price_limit','申报价超上限'],['template','运费模板 / 仓库'],['common_recovery','公共采集箱待核对'],['size_chart','尺码表'],['attributes','商品属性'],['database','数据库占用'],['transient','限流 / 超时'],['unknown','其他待核查']]) {
+    for (const [key,label] of [['','全部问题'],['price_limit','申报价超上限'],['template','运费模板 / 仓库'],['common_recovery','公共采集箱待核对'],['size_chart','尺码表'],['title_service','标题生成服务'],['attributes','商品属性'],['database','数据库占用'],['transient','限流 / 超时'],['unknown','其他待核查']]) {
       const choice=button(label,async()=>{
         $('sharedJobsFailure').value=key;state.jobs.page=1;state.jobs.selected.clear();
         updateMoreFilters();updateCount('jobs');updateTaskControls();await refresh('jobs');

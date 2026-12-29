@@ -81,6 +81,27 @@ class CollectionReadCache:
     def _connect_reader(self):
         return sqlite3.connect(Path(self.path).resolve().as_uri() + '?mode=ro', uri=True, timeout=10)
 
+    def copy_candidates(self, scope, rejected_at, title, image):
+        """An extra duplicate guard for a *confirmed* template rejection only."""
+        with closing(self._connect_reader()) as db:
+            db.execute('BEGIN')
+            info = self._snapshot_info(db, scope)
+            if (not info or not info['totalItems'] or info['failedAt'] or
+                    not rejected_at < info['completedAt'] <= time.time() or
+                    time.time() - info['completedAt'] > 3 * 3600):
+                return None, True
+            anchor = db.execute('SELECT detail_id FROM collection_snapshot_members '
+                                'WHERE scope=? AND generation=? AND position=0',
+                                (scope, info['generation'])).fetchone()
+            if not anchor:
+                return None, True
+            # Include older cached rows, even if no longer on the current page.
+            found = db.execute("""SELECT 1 FROM collection_cached_rows WHERE scope=?
+                AND (lower(trim(json_extract(payload,'$.title')))=?
+                     OR instr(lower(json_extract(payload,'$.thumbnail')),?)>0) LIMIT 1""",
+                (scope, title, image)).fetchone()
+            return str(anchor[0]), bool(found)
+
     def common_detail_id(self, scope, detail_id):
         # Platform ids and public box ids have independent namespaces.
         with closing(self._connect_reader()) as db:

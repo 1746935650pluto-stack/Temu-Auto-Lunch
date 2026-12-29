@@ -19,6 +19,8 @@ import time
 import uuid
 
 from item_editor import normalize_item
+from size_recovery import (TEMPLATE_ERROR, REJECTED, ChartReview, rebind_charts,
+                           rejected_template, verify_no_candidate)
 from common_recovery import COMMON_DETAIL, RECOVERABLE, RecoveryReview, axis, recover
 from attribute_ai import constrained_rule, normalize_values
 from automation_read_cache import AutomationReadCache
@@ -731,7 +733,7 @@ class SharedAutomation:
         # A persisted reservation precedes every create request. No reservation,
         # a confirmed ID, or the existing explicit validation allowlist is the
         # evidence; a timeout/database word in the transfer message is not.
-        known = (not copy or copy['status'] == 'ready' or
+        known = (not copy or copy['status'] == 'ready' or rejected_template(row, copy) or
                  (copy['status'] == 'needs_review' and self._is_definite_create_rejection(copy['message'])))
         eligible = (row['status'] == 'needs_review' and known and row.get('available', True)
                     and category not in {'unknown', 'none'})
@@ -1117,6 +1119,17 @@ class SharedAutomation:
             return encoded({**item, '_publicRecovery': True, '_recoveredStock': transfer['recoveredStock']})
         return encoded(item)
 
+    def _chart_read(self, transfer, account, path, payload):
+        scope = transfer['targetScope'] if account == transfer['targetAccountId'] else transfer['sourceScope']
+        self.check_account(account, scope)
+        def read():
+            res = self.b.miao_request(lambda: self.worker(account, transfer)._vendor(path, payload), account)
+            return res.get('data') or {}
+        data = self.source_reads.get((scope, 'size', path, encoded(payload)), read,
+                                     ttl=60, valid=lambda d: bool(d.get('sizeTemplateList') or d.get('sizeCharts')))
+        self.check_account(account, scope)
+        return data
+
     def _copy_draft(self, source, transfer):
         raw = self._recover_copy(source, transfer)
         restored = set(raw['skuMap']) != set(source['skuMap'])
@@ -1128,6 +1141,8 @@ class SharedAutomation:
             if set(issues) <= RECOVERABLE:
                 raise RecoveryReview('；'.join(issues))
             raise ValueError('导入模板预检未通过：' + '；'.join(issues))
+        item = rebind_charts(item, transfer['sourceAccountId'], transfer['targetAccountId'],
+                             lambda *args: self._chart_read(transfer, *args))
         return raw, item, restored
 
     def _prepare_copy_attributes(self, raw, item, transfer, required_by_vendor=False):
@@ -1266,16 +1281,29 @@ class SharedAutomation:
 
     def _retry_copy_as_source_payload(self, transfer, copy):
         """Retry only an explicit remote validation rejection with repaired source facts."""
-        if not self._is_definite_create_rejection(copy['message']):
+        repair = (transfer.get('templateRejectedAt') and copy['message'] == TEMPLATE_ERROR
+                  and copy['status'] == 'needs_review' and not copy['target_id'])
+        if not repair and not self._is_definite_create_rejection(copy['message']):
             raise ValueError('创建结果无法确认，请填写目标商品 ID 核对关联；系统不会自动再次创建')
         source, target = transfer['sourceAccountId'], transfer['targetAccountId']
         raw = self.worker(source, transfer)._get_item(transfer['detailId'], 'site')
         raw, item, restored = self._copy_draft(raw, transfer)
         self._prepare_copy_attributes(raw, item, transfer, '产品属性【包含的组件】' in copy['message'])
         self._prepare_copy_logistics(item, transfer)
+        if repair:
+            expected = json.loads(copy['expected'] or '{}')
+            if (not item.get('sizeCharts') or copy_signature(item) != copy_signature(expected)
+                    or item['sizeCharts'] == expected.get('sizeCharts')):
+                raise ChartReview('原商品身份已变更或未找到可替换的尺码模板，未创建副本')
+            page = self.b.miao_request(lambda: self.worker(target, transfer)._vendor(
+                self.b.HALF_BOX_LIST, {'pageNo': 1, 'pageSize': 100}), target).get('data') or {}
+            verify_no_candidate(self.b.collection_read_cache(), transfer['targetScope'], expected,
+                                transfer['templateRejectedAt'], page.get('detailList'))
+            self.check_account(source, transfer['sourceScope'])
+            self.check_account(target, transfer['targetScope'])
         def restart(connection):
             claimed = connection.execute("""UPDATE shared_copies SET expected=?,status='creating',message=?
-                WHERE copy_key=? AND status='needs_review' AND message=? AND expected IS ?""",
+                WHERE copy_key=? AND status='needs_review' AND target_id IS NULL AND message=? AND expected IS ?""",
                 (self._copy_record(item, transfer, restored), '已补齐明确的源资料校验项，正在重新创建',
                  copy['copy_key'], copy['message'], copy['expected'])).rowcount
             if claimed != 1:
@@ -1318,7 +1346,8 @@ class SharedAutomation:
                 detail_id = int(known.group(1))
                 self._set_copy_ready(key, detail_id, '已确认目标商品，已自动恢复')
                 return detail_id
-        if row and row['status'] == 'needs_review' and self._is_definite_create_rejection(row['message']):
+        if row and row['status'] == 'needs_review' and (self._is_definite_create_rejection(row['message'])
+                or (transfer.get('templateRejectedAt') and row['message'] == TEMPLATE_ERROR)):
             return self._retry_copy_as_source_payload(transfer, row)
         if row and row['status'] in {'creating', 'needs_review'}:
             raise ValueError('副本创建结果待核查；请填写目标商品 ID 核对关联，不会自动再次创建')
@@ -1727,10 +1756,20 @@ class SharedAutomation:
                          and c['source_id'] == transfer['detailId'] and c['target_scope'] == transfer['targetScope']), None)
             if safe_batch and not self.transfer_failure_metadata(dict(row), copy)['safeBatchEligible']:
                 raise ValueError('副本状态已变化或缺少安全批量处理依据，请刷新列表')
+            template_check = rejected_template(dict(row), copy)
             if copy and (copy['status'] == 'creating' or (copy['status'] == 'needs_review'
-                    and not self._is_definite_create_rejection(copy['message']))):
+                    and not template_check and not self._is_definite_create_rejection(copy['message']))):
                 raise ValueError('已有副本创建结果不明，必须核查后继续，不会重复创建')
-            if price_hold:
+            if template_check:
+                transfer['templateRejectedAt'] = row['updated']
+                with self.db() as connection:
+                    result = connection.execute("""UPDATE shared_transfers SET payload=?,status='queued',message=?,updated=?
+                        WHERE transfer_id=? AND status='needs_review' AND message=? AND updated=? AND target_id IS NULL""",
+                        (encoded(transfer), '正在核对目标采集箱与尺码模板', time.time(),
+                         transfer_id, REJECTED, row['updated']))
+                    if result.rowcount != 1:
+                        raise ValueError('任务状态已变化，请刷新后重试')
+            elif price_hold:
                 with self.db() as connection:
                     result = connection.execute("UPDATE shared_transfers SET payload=?,status='queued',message=?,updated=? WHERE transfer_id=? AND status='needs_review'",
                         (encoded(transfer), '已调整申报价上限；将重新核对后继续保存', time.time(), transfer_id))

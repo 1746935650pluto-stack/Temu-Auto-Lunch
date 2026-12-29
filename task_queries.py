@@ -20,7 +20,7 @@ GROUPS = {'processing': ('queued', 'running'),
           'attention': ('needs_input', 'needs_review', 'failed', 'interrupted'),
           'publish': ('ready_publish',), 'history': ('done', 'canceled')}
 
-FAILURE_CATEGORIES = frozenset({'template', 'size_chart', 'attributes', 'database', 'transient', 'price_limit', 'common_recovery', 'unknown', 'none'})
+FAILURE_CATEGORIES = frozenset({'template', 'size_chart', 'attributes', 'database', 'transient', 'price_limit', 'common_recovery', 'title_service', 'unknown', 'none'})
 
 
 def explicit_attribute_rejection(message):
@@ -48,6 +48,8 @@ def failure_category(status, step, message):
     text = str(message or '').casefold()
     if text.startswith(('申报价超过上限：', '申报价上限检查无法完成：')):
         return 'price_limit'
+    if step == 'titles' and re.match(r'deepseek 返回 http (402|429|500|502|503|504)\b', text):
+        return 'title_service'
     if REVIEW in text:
         return 'common_recovery'
     if any(word in text for word in ('尺码', '尺寸表', 'size chart', 'sizechart', 'size template', 'sizetemplate', 'groupidandvaluemap')):
@@ -58,7 +60,7 @@ def failure_category(status, step, message):
         return 'attributes'
     if any(word in text for word in ('database is locked', 'database is busy', '数据库占用', 'sqlite')):
         return 'database'
-    if any(word in text for word in ('timeout', 'timed out', '超时', '限流', 'rate limit', 'too many requests', '连接失败', 'connection reset', 'temporarily unavailable',
+    if any(word in text for word in ('timeout', 'timed out', '超时', '限流', '请求太频繁', '请求频繁', 'rate limit', 'too many requests', '连接失败', 'connection reset', 'temporarily unavailable',
                                      'unable to reach deepseek api', 'unable to reach miaoshou api',
                                      'miaoshou returned http 500', 'miaoshou returned http 502', 'miaoshou returned http 503', 'miaoshou returned http 504')):
         return 'transient'
@@ -83,6 +85,9 @@ def job_failure_metadata(row):
         elif row.get('step') in {'claim', 'preflight', 'prepare', 'attributes', 'titles'} and category in {
                 'size_chart', 'attributes', 'database', 'transient'}:
             action, reason = 'resume', '任务在写入前暂停，将沿用原有检查和默认值流程重新处理'
+        elif category == 'title_service' and re.fullmatch(
+                r'DeepSeek 返回 HTTP (402|429|500|502|503|504)', str(row.get('message') or '')):
+            action, reason = 'resume', '标题生成在保存前中断，请先确认服务已恢复，再继续保存'
         elif row.get('step') == 'preflight' and str(row.get('message') or '').strip() == '错误':
             action, reason = 'resume', '保存前预检返回错误，可重新核对后继续保存'
     return {'failureCategory': category, 'safeBatchAction': action,

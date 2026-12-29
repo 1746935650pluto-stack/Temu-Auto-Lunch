@@ -75,7 +75,7 @@ DATA_ROOT.mkdir(parents=True, exist_ok=True)
 ACCOUNT_SLOT_STORE = AccountSlotStore(DATA_ROOT / 'account_slots.sqlite3')
 # Keep a build marker adjacent to the version so an equal-length version bump
 # cannot reuse a stale timestamp-based Python bytecode cache on Windows.
-APP_VERSION = '1.2.239'
+APP_VERSION = '1.2.240'
 DAILY_STATISTICS = DailyStatistics()
 ACCOUNT_CONFIG_LOCK = RLock()
 ACCOUNT_MUTATIONS_ACTIVE = 0
@@ -892,14 +892,39 @@ def automation_logistic_rows(vendor, kind, shop_id, site, selected_id=''):
     return rows
 
 
-def automation_titles(ai_client: Any, fresh: dict[str, Any]) -> tuple[str, str]:
+def _original_title(value, language):
+    text = ' '.join(str(value or '').split())
+    if not 6 <= DeepSeekClient.weighted_length(text) <= 240:
+        return ''
+    if re.search(r'https?://|www\.|[<>]|[\x00-\x1f]', text, re.I):
+        return ''
+    if language == 'zh':
+        return text if re.search(r'[\u4e00-\u9fff]', text) else ''
+    return text if text.isascii() and re.search('[A-Za-z]{2,}', text) else ''
+
+
+def automation_titles(ai_client: Any, fresh: dict[str, Any], *, note=None) -> tuple[str, str]:
     """Generate independent language variants concurrently, bounded across tasks."""
     en_source = (fresh.get('multiLanguageTitleMap') or {}).get('en') or fresh['title']
     zh = _title_executor.submit(ai_client.polish_title, str(fresh['title']), 'zh')
     en = _title_executor.submit(ai_client.polish_title, str(en_source), 'en')
     # Wait for both before retrying a failed job, avoiding orphaned duplicate calls.
     wait([zh, en])
-    return zh.result(), en.result()
+    titles = []
+    for future, language, original in ((zh, 'zh', fresh['title']),
+                                       (en, 'en', (fresh.get('multiLanguageTitleMap') or {}).get('en'))):
+        try:
+            titles.append(future.result())
+        except RuntimeError as error:
+            # Never substitute a Chinese title for a missing English one.
+            fallback = _original_title(original, language)
+            if not fallback or not re.fullmatch(r'DeepSeek 返回 HTTP (429|500|502|503|504)', str(error)):
+                raise
+            if note:
+                label = '中文' if language == 'zh' else '英文'
+                note(f'{error}，已保留商品原有{label}标题，未增加卖点')
+            titles.append(fallback)
+    return titles[0], titles[1]
 
 
 
@@ -1147,7 +1172,9 @@ def _source_sku_price_add_declarations(item: dict[str, Any], offset: Any) -> dic
 
 def _is_miaoshou_transient_error(error: BaseException) -> bool:
     message = str(error).lower()
-    return ('频率' in str(error) or 'rate limit' in message or 'too many' in message
+    # Only the read path uses this wider match. A write still needs an
+    # explicit rate-limit rejection and must have a known outcome.
+    return (failure_flags(error)[0] or '请求太频繁' in message or '请求频繁' in message
             or 'http 500' in message or 'http 502' in message or 'http 503' in message or 'http 504' in message
             or 'httpgatewaytimeout' in message or 'gateway timeout' in message
             or 'unable to reach miaoshou api' in message)
@@ -1611,7 +1638,8 @@ def run_automation_job(pool: AutomationPool, job_id: str, vendor: Any, get_item:
 
         step = 'titles'
         pool.update_job(job_id, step, 'running', '商品属性已完成，正在调用 AI 润色中文和英文标题')
-        zh_title, en_title = automation_titles(ai_client, fresh)
+        zh_title, en_title = automation_titles(ai_client, fresh,
+            note=lambda message: pool.update_job(job_id, step, 'running', message))
         if not zh_title or not en_title or any(ai_client.weighted_length(title) > 240 for title in (zh_title, en_title)):
             raise ValueError('AI 返回的标题为空或超过 240 加权字符')
         prepared['title'] = zh_title
@@ -1662,7 +1690,8 @@ def run_automation_job(pool: AutomationPool, job_id: str, vendor: Any, get_item:
     except AttributeInferenceError as error:
         pool.update_job(job_id, step, 'needs_review', f'{error}；未发布，请编辑商品补充资料后重试')
     except Exception as error:
-        if not wrote_remote or (step == 'prepare' and str(error).startswith('申报价超过上限：')):
+        title_blocked = step == 'titles' and re.fullmatch(r'DeepSeek 返回 HTTP (402|429|500|502|503|504)', str(error))
+        if not wrote_remote or title_blocked or (step == 'prepare' and str(error).startswith('申报价超过上限：')):
             pool.pause_for_problem(job_id, step, str(error))
         elif (step == 'save' and not has_unknown_write_outcome(error) and auto_override_attempt < 1
               and pool.begin_auto_override(job_id, step, str(error))):
@@ -2345,10 +2374,8 @@ class DeepSeekClient:
             headers={"Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"},
             method="POST",
         )
-        # A connection error means no DeepSeek response was received. Retry it
-        # once before the workflow records a review task; HTTP responses are
-        # deliberately never retried here because they may be auth, quota, or
-        # request-validation failures that need an explicit user decision.
+        # Retry at most one transient title request. Never repeat a payment,
+        # authentication or validation error, or restart the other language.
         for attempt in range(2):
             started = time.monotonic()
             result = None
@@ -2360,6 +2387,9 @@ class DeepSeekClient:
                 break
             except HTTPError as error:
                 outcome = f'http_{error.code}'
+                if not attempt and purpose == 'title_single' and error.code in (429, 500, 502, 503, 504):
+                    time.sleep(3.0 if error.code == 429 else 1.5)
+                    continue
                 raise RuntimeError(f"DeepSeek 返回 HTTP {error.code}") from error
             except URLError as error:
                 outcome = 'connection_error'
