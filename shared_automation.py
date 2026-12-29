@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Event, Lock, Thread, current_thread
 from zoneinfo import ZoneInfo
+import draft_guard
 import hashlib
 import json
 import re
@@ -2402,6 +2403,34 @@ class SharedAutomation:
                         notes.extend(ref.get('preparationNotes') or [])
         return {**result, 'accountId': account, 'preparationNotes': list(dict.fromkeys(notes))}
 
+    def verify_saved_draft(self, account, job_id):
+        self.assert_job(account, job_id)
+        scope = self.check_account(account)['scope']
+        pool = self.b.automation_pool(account)
+        job = pool.get_job(job_id)
+        draft_guard.check_timeout(job or {})
+        detail_id, shop_id, site = job['detailId'], job['shopId'], job['site']
+        source = pool.get_item(detail_id)
+        if not source:
+            raise ValueError('缺少原商品快照，保留待核查')
+        worker = self.worker(account, cache_config=False)
+        binding = self.b.bound_logistics(account, shop_id, site)
+        def vendor(path, payload):
+            return self.b.miao_request(lambda: worker._vendor(path, payload), account)
+        def selected(kind):
+            key = kind + 'Id'
+            value = (job['choices'].get(kind) or {}).get('selectedId') or binding.get(key, '')
+            rows = self.b.automation_logistic_rows(vendor, kind, shop_id, site, value)
+            return self.b.automation_bound_logistic_id(rows, kind, {key: value})
+        freight_id, warehouse_id = selected('freight'), selected('warehouse')
+        shop = self.b.miao_request(lambda: worker._get_item(detail_id, 'shop', shop_id), account)
+        draft_guard.verify_saved(job, source['item'], shop, freight_id, warehouse_id)
+        with self.job_creation_lock:
+            self.check_account(account, scope)
+            self.assert_job(account, job_id)
+            message = pool.confirm_saved_draft(job_id, job)
+        return {'accepted': True, 'message': message}
+
     def refresh_job_logistics(self, account, job_id):
         job = self.job(account, job_id)
         if job['status'] != 'needs_input' or job['step'] not in {'freight', 'warehouse'}:
@@ -2548,8 +2577,8 @@ class SharedAutomation:
                     outcome = self.resume_transfer({**ref, 'confirmation': 'RESUME_SHARED_TO_QUEUE'}, safe_batch=True)
                     reason = '已加入副本准备队列；保存完成后仍需手动发布'
                 else:
-                    outcome = self.action({**ref, 'action': action, 'confirmation': 'SHARED_JOB_ACTION'}, safe_batch=True, launch=(action != 'resume'))
-                    queued_jobs = queued_jobs or (action == 'resume' and outcome.get('accepted') is True)
+                    outcome = self.action({**ref, 'action': action, 'confirmation': 'SHARED_JOB_ACTION'}, safe_batch=True, launch=(action not in ('resume', 'retry')))
+                    queued_jobs = queued_jobs or (action in ('resume', 'retry') and outcome.get('accepted') is True)
                     reason = (outcome.get('message') or '已提交重新检查；保存结果请在任务列表查看')
                 result['processed'].append({**ref, 'action': action, 'reason': reason,
                     'accepted': bool(outcome.get('accepted') or outcome.get('queued')),
@@ -2573,6 +2602,8 @@ class SharedAutomation:
             info = job_failure_metadata(job)
             if not info['safeBatchEligible'] or info['safeBatchAction'] != action:
                 raise ValueError('任务状态已变化或缺少安全批量处理依据，请刷新列表')
+        if action == 'verify-save' and safe_batch and self.b.os.getenv('APP_MODE', 'demo') == 'live':
+            return self.verify_saved_draft(account, job_id)
         if action == 'refresh-logistics':
             return self.refresh_job_logistics(account, job_id)
         if action == 'remove-queue':
@@ -2600,7 +2631,7 @@ class SharedAutomation:
                 raise ValueError('自动编辑已暂停；恢复自动处理后再重试')
             self.assert_job(account, job_id)
             if action == 'retry':
-                queued = pool.retry_job(job_id, queue_only=True)
+                queued = pool.retry_job(job_id, queue_only=True, guarded=safe_batch)
             else:
                 queued = pool.resume_job(job_id, str(body.get('selectedId', '')), queue_only=True)
         if launch:

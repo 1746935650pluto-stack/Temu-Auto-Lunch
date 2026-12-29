@@ -666,7 +666,7 @@ class PartitionedPool:
         item_methods = {'claim_state', 'pending_claim_shop_ids', 'record_claim'}
         job_methods = {'update_job', 'update_job_title', 'is_job_active', 'pause_for_choice',
                        'pause_for_problem', 'refresh_choice', 'begin_auto_override', 'resume_job', 'cancel_paused_job',
-                       'cancel_edit_job', 'retry_job', 'force_retry_for_publish', 'delete_job_record'}
+                       'cancel_edit_job', 'retry_job', 'confirm_saved_draft', 'force_retry_for_publish', 'delete_job_record'}
         if name not in item_methods | job_methods:
             raise AttributeError(name)
         route = self._item_pool if name in item_methods else self._job_pool

@@ -17,6 +17,7 @@ from threading import Lock, RLock
 from typing import Any
 
 from item_editor import fingerprint
+import draft_guard
 from account_runtime import RUNTIME, has_unknown_write_outcome
 from event_archive import read_job_events, read_events_for_jobs
 
@@ -1333,7 +1334,32 @@ class AutomationPool:
             raise ValueError('任务不存在或已删除')
         return job
 
-    def retry_job(self, job_id: str, *, queue_only: bool = False) -> dict[str, Any]:
+    def confirm_saved_draft(self, job_id, expected):
+        """Commit a read-back receipt only while the exact review is still pending."""
+        now = datetime.now(timezone.utc).isoformat(timespec='seconds')
+        message = '已回读核实妙手店铺草稿，等待手动发布'
+        with closing(self._connect()) as connection, connection:
+            connection.execute('BEGIN IMMEDIATE')
+            current = self._read_job(connection, job_id)
+            if not current or current != expected:
+                raise ValueError('核查期间任务有变，未更新状态')
+            draft_guard.check_timeout(current)
+            if connection.execute("""
+                SELECT 1 FROM automation_jobs WHERE job_id != ? AND detail_id = ? AND shop_id = ?
+                AND status IN ('queued','running','ready_publish','done')
+            """, (job_id, current['detailId'], current['shopId'])).fetchone():
+                raise ValueError('同一商品和店铺存在其他任务，需人工核查')
+            connection.execute("""
+                UPDATE automation_jobs SET status='ready_publish', step='publish', message=?, updated_at=?
+                WHERE job_id=?
+            """, (message, now, job_id))
+            connection.executemany("""
+                INSERT INTO automation_job_events (job_id,step,status,message,created_at) VALUES (?,?,?,?,?)
+            """, [(job_id, 'save', 'done', '保存超时后回读店铺草稿一致，未重复提交', now),
+                  (job_id, 'publish', 'ready_publish', message, now)])
+        return message
+
+    def retry_job(self, job_id: str, *, queue_only: bool = False, guarded: bool = False) -> dict[str, Any]:
         """Retry editing in the same record; publication always needs manual release."""
         now = datetime.now(timezone.utc).isoformat(timespec='seconds')
         message = '用户重试：重新编辑保存，完成后进入发布队列'
@@ -1346,6 +1372,12 @@ class AutomationPool:
             """, (job_id,)).fetchone()
             if not job or job['status'] not in {'failed', 'needs_review', 'interrupted'}:
                 raise ValueError('只有失败、需核查或中断的任务可以重试')
+            if guarded:
+                current = self._read_job(connection, job_id)
+                if not queue_only or not draft_guard.is_review_candidate(current):
+                    raise ValueError('任务状态已变化，无法自动核查')
+                draft_guard.check_history(current)
+                message = draft_guard.GUARD
             if not connection.execute('SELECT 1 FROM automation_items WHERE detail_id = ?',
                                       (job['detail_id'],)).fetchone():
                 raise ValueError('商品已移出自动化池，请重新加入后再重试')

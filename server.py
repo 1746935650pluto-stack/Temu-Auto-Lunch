@@ -55,6 +55,7 @@ from collection_cache import CollectionReadCache
 from personnel_routing import personnel_targets
 from shared_automation import SharedAutomation
 from common_recovery import RecoveryReview
+import draft_guard
 from maintenance_service import MaintenanceError, MaintenanceService
 from attribute_ai import (AttributeInferenceError, category_path, complete_attributes,
                           hydrate_attributes_from_source, missing_attributes, missing_from_error)
@@ -75,7 +76,7 @@ DATA_ROOT.mkdir(parents=True, exist_ok=True)
 ACCOUNT_SLOT_STORE = AccountSlotStore(DATA_ROOT / 'account_slots.sqlite3')
 # Keep a build marker adjacent to the version so an equal-length version bump
 # cannot reuse a stale timestamp-based Python bytecode cache on Windows.
-APP_VERSION = '1.2.240'
+APP_VERSION = '1.2.241'
 DAILY_STATISTICS = DailyStatistics()
 ACCOUNT_CONFIG_LOCK = RLock()
 ACCOUNT_MUTATIONS_ACTIVE = 0
@@ -1275,7 +1276,12 @@ def _automation_item_for_save(raw: dict[str, Any], detail_id: int, shop_id: int,
     item['title'] = zh_title
     item['multiLanguageTitleMap'] = dict(item.get('multiLanguageTitleMap') or {})
     item['multiLanguageTitleMap']['en'] = en_title
-    item['publishSiteList'] = list(dict.fromkeys([*(item.get('publishSiteList') or []), site]))
+    # A newly claimed, otherwise unconfigured draft may have a placeholder US site.
+    # Keep every real selection or stock binding, even when editing a different site.
+    prior_sites = item.get('publishSiteList') or []
+    if site not in ('US', 'EU') and draft_guard.empty_us_default(raw):
+        prior_sites = []
+    item['publishSiteList'] = list(dict.fromkeys([*prior_sites, site]))
     item['siteFreightTemplateList'] = [
         row for row in item.get('siteFreightTemplateList') or [] if row.get('site') != site
     ] + [{'site': site, 'shopId': str(shop_id), 'freightTemplateId': freight_id}]
@@ -1418,8 +1424,22 @@ def run_automation_job(pool: AutomationPool, job_id: str, vendor: Any, get_item:
                 pool.update_job(job_id, step, 'running', '店铺详情含无效尺码模板编号，使用原始快照清理后继续保存')
                 return fallback
 
-        shop_item = ensure_automation_shop_claim(pool, detail_id, shop_id, guarded_vendor,
-                                                  claim_get_item, ensure_active, claim_submitted)
+        guarded_repair = draft_guard.requested(job)
+        verified_titles = None
+        if guarded_repair:
+            # Do not submit a claim, fall back to a cached shop or call publish here.
+            if not defer_publish or staged['mode'] != 'site' or auto_override_attempt:
+                raise ValueError('旧任务仅支持核查原有店铺草稿并保存到待发布')
+            current_site = guarded_get_item(detail_id, 'site')
+            shop_item = guarded_get_item(detail_id, 'shop', shop_id)
+            draft_guard.verify_draft(job, staged['item'], current_site, shop_item)
+            previous = draft_guard.previous_titles(job)
+            if previous and all(_original_title(s, lang) for s, lang in zip(previous, ('zh', 'en'))):
+                verified_titles = previous
+            pool.update_job(job_id, step, 'running', '已核对原始资料及未保存店铺草稿，沿用现有认领')
+        else:
+            shop_item = ensure_automation_shop_claim(pool, detail_id, shop_id, guarded_vendor,
+                                                      claim_get_item, ensure_active, claim_submitted)
         pool.record_claim(detail_id, shop_id, 'claimed')
         pool.update_job(job_id, step, 'done', '目标店铺认领已确认')
 
@@ -1431,7 +1451,10 @@ def run_automation_job(pool: AutomationPool, job_id: str, vendor: Any, get_item:
                     ensure_active()
                     return (source_get_item or get_item)(item_id, mode, source_shop)
                 return miao_request(request, getattr(pool, 'account_id', None))
-            _, _, fresh = read_pool_snapshot(read_source, detail_id, staged['mode'], staged['shopId'])
+            if guarded_repair:
+                fresh = current_site
+            else:
+                _, _, fresh = read_pool_snapshot(read_source, detail_id, staged['mode'], staged['shopId'])
         except RuntimeError as error:
             if not _is_invalid_size_template_id_error(error):
                 raise
@@ -1493,7 +1516,8 @@ def run_automation_job(pool: AutomationPool, job_id: str, vendor: Any, get_item:
             raise ValueError('DeepSeek 未配置，无法润色中英文标题')
         if not fresh.get('title') or not fresh.get('skuMap') or not fresh.get('imgUrls'):
             raise ValueError('商品缺少标题、SKU 或图片')
-        preflight_message = '店铺、站点、运费模板及仓库配置已核对；不比较商品资料版本，按本次任务直接编辑并覆盖保存'
+        preflight_message = ('已核对店铺草稿与原快照，站点、运费模板及仓库配置可用' if guarded_repair else
+                             '店铺、站点、运费模板及仓库配置已核对；不比较商品资料版本，按本次任务直接编辑并覆盖保存')
         pool.update_job(job_id, step, 'done', preflight_message)
 
         step = 'prepare'
@@ -1637,9 +1661,13 @@ def run_automation_job(pool: AutomationPool, job_id: str, vendor: Any, get_item:
                         + ('；已清除非数字尺码模板编号，避免妙手保存类型错误' if cleared_invalid_size_template else ''))
 
         step = 'titles'
-        pool.update_job(job_id, step, 'running', '商品属性已完成，正在调用 AI 润色中文和英文标题')
-        zh_title, en_title = automation_titles(ai_client, fresh,
-            note=lambda message: pool.update_job(job_id, step, 'running', message))
+        if verified_titles:
+            pool.update_job(job_id, step, 'running', '已核对原商品，复用上次保存前已生成的中英文标题')
+            zh_title, en_title = verified_titles
+        else:
+            pool.update_job(job_id, step, 'running', '商品属性已完成，正在调用 AI 润色中文和英文标题')
+            zh_title, en_title = automation_titles(ai_client, fresh,
+                note=lambda message: pool.update_job(job_id, step, 'running', message))
         if not zh_title or not en_title or any(ai_client.weighted_length(title) > 240 for title in (zh_title, en_title)):
             raise ValueError('AI 返回的标题为空或超过 240 加权字符')
         prepared['title'] = zh_title
@@ -1653,6 +1681,10 @@ def run_automation_job(pool: AutomationPool, job_id: str, vendor: Any, get_item:
         # repaired from this durable event when their queue is loaded.
         pool.update_job_title(job_id, zh_title)
 
+        if guarded_repair:
+            # Title and attribute processing can take minutes. Check again before the write.
+            latest = guarded_get_item(detail_id, 'shop', shop_id)
+            draft_guard.verify_draft(job, staged['item'], current_site, latest)
         step = 'save'
         pool.update_job(job_id, step, 'running', f'正在提交妙手商品保存请求；类目ID={prepared["cid"]}')
         wrote_remote = True
@@ -1693,7 +1725,7 @@ def run_automation_job(pool: AutomationPool, job_id: str, vendor: Any, get_item:
         title_blocked = step == 'titles' and re.fullmatch(r'DeepSeek 返回 HTTP (402|429|500|502|503|504)', str(error))
         if not wrote_remote or title_blocked or (step == 'prepare' and str(error).startswith('申报价超过上限：')):
             pool.pause_for_problem(job_id, step, str(error))
-        elif (step == 'save' and not has_unknown_write_outcome(error) and auto_override_attempt < 1
+        elif (step == 'save' and not guarded_repair and not has_unknown_write_outcome(error) and auto_override_attempt < 1
               and pool.begin_auto_override(job_id, step, str(error))):
             run_automation_job(
                 pool, job_id, vendor, get_item, readiness, ai_client,
